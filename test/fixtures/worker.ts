@@ -3,8 +3,9 @@ import { appendFileSync, closeSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LeaseStore } from "../../src/leases.ts";
+import { startServer } from "../../src/process.ts";
 
-const [mode, dir, name] = process.argv.slice(2) as [string, string, string];
+const [mode, dir, name, command, port] = process.argv.slice(2) as [string, string, string, string?, string?];
 const request = { name, description: mode, session: `worker-${process.pid}`, cwd: process.cwd() };
 const wait = { timeoutMs: 30_000, pollMs: 5 };
 
@@ -13,6 +14,21 @@ const modes: Record<string, () => Promise<void>> = {
   async hold() {
     await new LeaseStore(dir).acquire(request, wait);
     console.log("held");
+    await sleep(60_000);
+  },
+
+  /** Takes the lease, starts a server and never stops it. */
+  async serve() {
+    const store = new LeaseStore(dir);
+    const lease = await store.acquire(request, wait);
+    await startServer({
+      command: command!,
+      port: Number(port),
+      cwd: dir,
+      logPath: store.logPath(lease),
+      onSpawn: (server) => store.update({ ...lease, server }),
+    });
+    console.log("serving");
     await sleep(60_000);
   },
 

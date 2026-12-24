@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,9 +25,9 @@ export interface Worker {
 }
 
 /** Runs test/fixtures/worker.ts in its own process. */
-export function startWorker(mode: string, dir: string, name: string): Worker {
+export function startWorker(mode: string, dir: string, name: string, ...more: string[]): Worker {
   const file = fileURLToPath(new URL("./fixtures/worker.ts", import.meta.url));
-  const child = spawn(process.execPath, ["--no-warnings", file, mode, dir, name], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--no-warnings", file, mode, dir, name, ...more], { stdio: ["ignore", "pipe", "pipe"] });
   onTestFinished(() => void child.kill("SIGKILL"));
   let output = "";
   let errors = "";
@@ -47,6 +49,25 @@ export function startWorker(mode: string, dir: string, name: string): Worker {
     },
   };
 }
+
+/** Listens on a free port until the test ends or `close` is called. */
+export async function listen(): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const close = () => new Promise<void>((resolve) => void server.close(() => resolve()));
+  onTestFinished(close);
+  return { port: (server.address() as AddressInfo).port, close };
+}
+
+export async function freePort(): Promise<number> {
+  const { port, close } = await listen();
+  await close();
+  return port;
+}
+
+/** A shell command for a server on the port. `setup` is JavaScript that runs first. */
+export const serverCommand = (port: number, setup = "") =>
+  `"${process.execPath}" -e '${setup}; require("http").createServer((_, r) => r.end(process.cwd())).listen(${port}, () => console.log("ready"))'`;
 
 export async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
