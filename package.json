@@ -1,11 +1,18 @@
 {
   "name": "lease-please",
   "version": "0.1.0",
-  "description": "Pi extension that lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen.",
+  "description": "Lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen. For Pi, Claude Code, Codex and OpenCode.",
   "keywords": [
     "pi-package",
     "pi",
     "pi-extension",
+    "claude-code",
+    "claude-code-plugin",
+    "codex",
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "mcp-server",
     "agent",
     "lease",
     "lock",
@@ -35,6 +42,8 @@
     "lease-please": "dist/cli.js"
   },
   "files": [
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
     "dist",
     "src",
     "README.md",
