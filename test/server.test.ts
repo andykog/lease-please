@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client as ClientV2 } from "@modelcontextprotocol/client";
 import { StdioClientTransport as StdioV2 } from "@modelcontextprotocol/client/stdio";
@@ -120,7 +121,7 @@ describe.each(["v1", "v2"] as const)("with the official %s client", (version) =>
     abort.abort();
     await expect(waiting).rejects.toThrow();
     await codex(a).hook("Stop");
-    await new Promise((resolve) => setTimeout(resolve, 1_200)); // longer than the time between two tries
+    await sleep(1_200); // longer than the time between two tries
     expect(await heldNames()).toEqual([]);
   });
 
@@ -168,9 +169,9 @@ describe("Codex", () => {
   it("runs the server in the folder of the agent and stops it at the end of the turn", async () => {
     const [agent, port] = [codex(await connect()), await freePort()];
     const reply = await agent.acquire("web", { command: serverCommand(port), port });
-    expect(reply).toContain("When your turn ends, the lease ends too and the server stops.");
+    expect(reply).toContain("When your turn ends or the user stops it, the lease ends too and the server stops.");
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(agent.cwd);
-    expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "s", cwd: agent.cwd });
+    expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "thread-1", cwd: agent.cwd });
     expect(await agent.hook("Stop")).toBe(""); // Codex rejects other text
     expect(readdirSync(dir)).toEqual([]);
     expect(await isListening(port)).toBe(false);
@@ -209,6 +210,8 @@ describe("Codex", () => {
 });
 
 describe("Claude Code", () => {
+  const running = (...ids: string[]) => ({ background_tasks: JSON.stringify(ids.map((id) => ({ id, type: "subagent", status: "running" }))) });
+
   it("gives a subagent its own leases", async () => {
     const connection = await connect();
     const [main, sub] = [claude(connection), claude(connection, "sub-1")];
@@ -235,7 +238,7 @@ describe("Claude Code", () => {
     await until(async () => (await heldNames()).length === 0);
   });
 
-  it("lets a call that moved to the background go on after the turn, but not after a subagent ends", async () => {
+  it("lets a call that moved to the background go on after the turn, but not after its subagent is gone", async () => {
     const [other, connection] = [codex(await connect()), await connect()];
     const [main, sub] = [claude(connection), claude(connection, "sub-1")];
     await other.acquire("screen");
@@ -244,13 +247,28 @@ describe("Claude Code", () => {
     const [mainWaits, subWaits] = [main.acquire("screen", options), sub.acquire("screen", options)];
     subWaits.catch(() => {});
     await until(() => waits === 2);
-    await main.hook("Stop");
-    await sub.hook("SubagentStop");
+    await sub.hook("SubagentStop"); // can also mean that it waits for something
+    await main.hook("Stop", running("sub-1"));
+    expect(await Promise.race([subWaits, mainWaits, sleep(100, "both wait")])).toBe("both wait");
+    await main.hook("Stop", running());
     await expect(subWaits).rejects.toThrow("aborted");
     await other.hook("Stop");
     expect(await mainWaits).toMatch(/^You hold screen\./);
     await main.hook("Stop");
     expect(await heldNames()).toEqual([]);
+  });
+
+  it("releases the leases of a subagent that was stopped, when the main agent is done", async () => {
+    const connection = await connect();
+    const [main, stopped, works] = [claude(connection), claude(connection, "sub-1"), claude(connection, "sub-2")];
+    await stopped.acquire("app:excel");
+    await works.use("lease_list");
+    await works.acquire("screen");
+    await main.hook("Stop"); // without a list of tasks
+    await main.hook("Stop", { background_tasks: JSON.stringify([{ id: "x", type: "teammate" }]) });
+    expect(await heldNames()).toEqual(["app:excel", "screen"]);
+    await main.hook("Stop", running("sub-2"));
+    expect(await heldNames()).toEqual(["screen"]);
   });
 
   it("answers two calls for the same name at once", async () => {

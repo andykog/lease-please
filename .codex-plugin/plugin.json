@@ -29,7 +29,7 @@
               "type": "mcp_tool",
               "server": "leases",
               "tool": "lease_hook",
-              "input": { "event": "call", "session": "${session_id}", "cwd": "${cwd}" }
+              "input": { "event": "call", "cwd": "${cwd}" }
             }
           ]
         }

@@ -24,7 +24,7 @@
       }
     ],
     "Stop": [
-      { "hooks": [{ "type": "mcp_tool", "server": "plugin:lease-please:leases", "tool": "lease_hook", "input": { "event": "end" } }] }
+      { "hooks": [{ "type": "mcp_tool", "server": "plugin:lease-please:leases", "tool": "lease_hook", "input": { "event": "end", "tasks": "${background_tasks}" } }] }
     ],
     "StopFailure": [
       { "hooks": [{ "type": "mcp_tool", "server": "plugin:lease-please:leases", "tool": "lease_hook", "input": { "event": "end" } }] }

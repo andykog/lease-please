@@ -14,10 +14,10 @@ import type { ToolName } from "./tools.ts";
  */
 const HOOK = "lease_hook";
 type HookArguments =
-  /** A lease tool is about to run. Claude Code adds the subagent, if there is one, and the id of the tool call. */
-  | { event: "call"; session: string; cwd: string; agent?: string; call?: string }
-  /** The turn is over. */
-  | { event: "end" }
+  /** A lease tool is about to run. Claude Code adds its session, the subagent, if there is one, and the id of the tool call. */
+  | { event: "call"; cwd: string; session?: string; agent?: string; call?: string }
+  /** The turn is over. Claude Code adds its running tasks as JSON. */
+  | { event: "end"; tasks?: string }
   /** The user stopped the turn. */
   | { event: "interrupt" }
   /** Claude Code only. In Codex, a subagent is a thread like any other. */
@@ -46,24 +46,33 @@ function getAgent(id: string): Agent {
 const threadOf = (meta: ToolCall["meta"]) => meta.threadId as string | undefined;
 
 async function runHook(hook: HookArguments, meta: ToolCall["meta"]): Promise<void> {
-  const main = threadOf(meta) ?? MAIN;
+  const thread = threadOf(meta);
+  const main = thread ?? MAIN;
   if (hook.event === "call") {
     const { session, cwd, agent: subagent, call } = hook;
     const id = subagent || main;
-    Object.assign(getAgent(id), { cwd, session: subagent ? `${session}/${subagent}` : session });
+    Object.assign(getAgent(id), { cwd, session: thread ?? (subagent ? `${session}/${subagent}` : session) });
     if (call) callers.set(call, id);
   } else if (hook.event === "end") {
-    await agents.get(main)?.leases.endTurn();
+    await Promise.all([agents.get(main)?.leases.endTurn(), hook.tasks && closeStoppedSubagents(hook.tasks)]);
   } else if (hook.event === "interrupt") {
     // Codex allows this hook 3 seconds, and a server can need longer to stop. So the hook doesn't wait.
     // Claude Code cancels the running calls just after the hook. They clean up themselves, but one can end in between.
     void sleep(100)
       .then(() => agents.get(main)?.leases.endTurn())
       .catch((error: Error) => console.error(`lease-please: ${error.message}`));
-  } else if (hook.agent) {
-    // A subagent may not come back, so nobody would release what its background call gets later.
-    await agents.get(hook.agent)?.leases.close();
+  } else {
+    await agents.get(hook.agent)?.leases.endTurn();
   }
+}
+
+/** Claude Code runs no hook for a subagent that is stopped by the user or by another agent, but it leaves the list of tasks. */
+async function closeStoppedSubagents(json: string): Promise<void> {
+  const tasks = JSON.parse(json) as { id: string; type: string }[];
+  if (tasks.some(({ type }) => type === "teammate")) return; // their ids are not documented to be agent ids
+  const stopped = [...agents].filter(([id]) => id !== MAIN && !tasks.some((task) => task.id === id));
+  for (const [id] of stopped) agents.delete(id);
+  await Promise.all(stopped.map(([, { leases }]) => leases.close()));
 }
 
 async function runTool({ name, arguments: args, meta, signal, progress }: ToolCall): Promise<string> {

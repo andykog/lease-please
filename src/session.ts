@@ -185,7 +185,7 @@ export class LeaseSession {
 
       const lines = [`You hold ${name}.`];
       if (command) lines.push(`\`${command}\` runs in ${shortPath(cwd)}${port === undefined ? "" : ` on port ${port}`}. Its output is in ${this.#store.logPath(lease)}.`);
-      ending ??= `When your turn ends, the lease ends too${command ? " and the server stops" : ""}.`;
+      ending ??= `When your turn ends or the user stops it, the lease ends too${command ? " and the server stops" : ""}.`;
       lines.push(`Call lease_release as soon as you are done. ${ending}`);
       if (unseen.length > 0) {
         lines.push("Other sessions also hold these. If one is the same thing as yours, release yours and acquire it by that name:", ...unseen.map((other) => describeLease(other)));
