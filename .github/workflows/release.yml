@@ -1,0 +1,46 @@
+name: Release
+
+# release-please keeps one release PR open on main: it bumps "version" in package.json and updates
+# CHANGELOG.md from the Conventional Commit titles. Merging that PR makes release-please tag it and
+# create the GitHub release, and then the publish job publishes the version to npm.
+# Both jobs live in this file because npm trusted publishing (OIDC, no NPM_TOKEN) is bound to the
+# workflow filename release.yml (set on npmjs.com). A separate workflow can't run on the release: events made with
+# GITHUB_TOKEN don't trigger other workflows.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tag and GitHub release
+      pull-requests: write # release PR and its labels
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm ci
+      - run: npm publish # prepublishOnly runs `npm run check`

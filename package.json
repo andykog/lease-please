@@ -1,0 +1,62 @@
+{
+  "name": "lease-please",
+  "version": "0.1.0",
+  "description": "Pi extension that lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen.",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "agent",
+    "lease",
+    "lock",
+    "dev-server"
+  ],
+  "author": "Andrew Kogut <mail@akogut.com>",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andykog/lease-please.git"
+  },
+  "homepage": "https://github.com/andykog/lease-please#readme",
+  "bugs": "https://github.com/andykog/lease-please/issues",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test",
+    "prepublishOnly": "npm run check"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "~1.10.0",
+    "@types/node": "^22.0.0",
+    "typebox": "~1.4.9",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
