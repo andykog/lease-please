@@ -27,6 +27,10 @@
     "darwin",
     "linux"
   ],
+  "exports": {
+    "./server": "./src/opencode.ts",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "lease-please": "dist/cli.js"
   },
@@ -56,6 +60,7 @@
     "@earendil-works/pi-coding-agent": "~1.10.0",
     "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@opencode/plugin": "~2.6.7",
     "@types/node": "^22.0.0",
     "typebox": "~1.4.9",
     "typescript": "^7.0.2",
