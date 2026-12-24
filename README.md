@@ -2,17 +2,41 @@
 
 **Lets your coding agents take turns.**
 
-Several [Pi](https://pi.dev) sessions on one machine get in each other's way when they need the same thing: port 3000, a desktop app, a signed-in browser profile, the screen. lease-please gives them leases. An agent takes a lease before it uses such a thing, others wait until it is free, and the lease ends by itself when the agent stops working.
+Several agent sessions on one machine get in each other's way when they need the same thing: port 3000, a desktop app, a signed-in browser profile, the screen. lease-please gives them leases. An agent takes a lease before it uses such a thing, others wait until it is free, and the lease ends by itself when the agent stops working.
 
-There is nothing to configure. Agents name the things themselves and see what others hold.
+It works in [Pi](https://pi.dev), [Claude Code](https://code.claude.com), [Codex](https://learn.chatgpt.com/docs) and [OpenCode 2](https://opencode.ai), and they all share the same leases. There is nothing to configure. Agents name the things themselves and see what others hold.
 
 ## Install
+
+macOS and Linux. Claude Code and Codex also need Node.js 22.19 or later on the `PATH`.
+
+**Pi**
 
 ```
 pi install npm:lease-please
 ```
 
-macOS and Linux.
+**Claude Code** (2.1.335 or later)
+
+```
+claude plugin marketplace add andykog/lease-please
+claude plugin install lease-please@andykog
+```
+
+**Codex**
+
+```
+codex plugin marketplace add andykog/lease-please
+codex plugin add lease-please@andykog
+```
+
+Then start Codex and trust the hooks of lease-please: it asks for that, or open `/hooks` and press `t`. The hooks release the leases when a turn ends. Until you trust them, agents are told to release their leases themselves, and `command` doesn't work. Codex asks again after each update of the plugin.
+
+**OpenCode 2**
+
+```
+opencode plugin add lease-please
+```
 
 ## Example
 
@@ -46,27 +70,34 @@ It sees that it needs the same port, so it acquires `port:3000` and waits. When 
 | `lease_release` | Gives back one lease, or all of them without a `name`. |
 | `lease_list` | Shows what all sessions hold. |
 
-For you: the status line shows what the session holds or waits for, and `/leases` lists the leases of all sessions.
+For you: `lease-please --list` shows the leases of all sessions (see [Command line](#command-line)). In Pi, `/leases` does the same, and the status line shows what the session holds or waits for.
 
-**When a lease ends.** When the agent releases it, when its turn ends (also when you press Esc), or when the session closes. If a session crashes, the next one that looks at the leases cleans up after it. To free a lease yourself, press Esc in the session that holds it.
+**When a lease ends.** When the agent releases it, when its turn ends (also when you press Esc), or when the session closes. If a session crashes, the next one that looks at the leases cleans up after it. To free a lease yourself, press Esc in the session that holds it. [Limits](#limits) has the exceptions.
 
-**Names.** Any name works. The agents are told to name the thing and not their task: `port:3000`, `app:excel`, `browser-profile:work`, `screen`. If you want fixed names, or a rule such as "use Excel only with a lease on `app:excel`", put it in your `AGENTS.md`.
+**Subagents** are sessions of their own. They don't share the leases of the agent that started them, and theirs end when they stop.
+
+**Names.** Any name works. The agents are told to name the thing and not their task: `port:3000`, `app:excel`, `browser-profile:work`, `screen`. If you want fixed names, or a rule such as "use Excel only with a lease on `app:excel`", put it in your `AGENTS.md` or `CLAUDE.md`.
 
 **Servers.** `command` runs in the session's folder and must stay in the foreground. When the lease ends, the command and everything it started get SIGTERM, and SIGKILL after 5 seconds. The agent gets the path of the log file. If something else already uses the port, the call fails and says which process it is. lease-please never stops a process that it didn't start.
 
 > [!WARNING]
-> The `command` of `lease_acquire` is a shell command. An extension that checks or blocks only the `bash` tool doesn't see it. If you use one, make it check `lease_acquire` too.
+> The `command` of `lease_acquire` is a shell command that the agent runs outside its shell tool.
+>
+> - **Claude Code and Codex** ask you before an agent uses `lease_acquire`, unless your permission mode skips such questions. If you allow it for good, you allow every `command`. Your rules for the shell tool don't apply to it, and in Codex it runs **outside the sandbox**.
+> - **OpenCode** applies your `shell` permission rules, but to the whole command: a rule for `rm *` doesn't match `cd build && rm -r .`.
+> - **Pi** doesn't ask. An extension that checks or blocks only the `bash` tool doesn't see `command`, so make it check `lease_acquire` too.
 
 ## Command line
 
-You can take leases outside Pi too: for your own dev server, in a script, or for other coding agents that can run a shell command.
+You can take leases outside these agents too: for your own dev server, in a script, or for other coding agents that can run a shell command. Install the command with `npm install -g lease-please`.
 
 ```
 lease-please --port 3000 npm run dev
 lease-please --name app:excel ./export.sh
+lease-please --list
 ```
 
-It waits until the lease is free, runs the command, and gives the lease back when the command ends. Options come before the command: everything from the first other word on belongs to the command. `--port 3000` also names the lease `port:3000`. See `lease-please --help` for the rest.
+`--list` shows all leases. With a command, it waits until the lease is free, runs the command, and gives the lease back when the command ends. Options come before the command: everything from the first other word on belongs to the command. `--port 3000` also names the lease `port:3000`. See `lease-please --help` for the rest.
 
 **Let agents take over your dev server.** With `--yield`, an agent that needs the name or the port stops your command and takes its place:
 
@@ -74,9 +105,7 @@ It waits until the lease is free, runs the command, and gives the lease back whe
 lease-please --yield --port 3000 npm run dev
 ```
 
-Agents don't see such a lease, so it can't confuse them, and they can't take one themselves. You see it in `/leases`, and when your server is stopped it says who took the port. It isn't started again.
-
-`pi install` doesn't put the command on your `PATH`. Install it with `npm install -g lease-please`, or use the copy that Pi has: `~/.pi/agent/npm/node_modules/.bin/lease-please`.
+Agents don't see such a lease, so it can't confuse them, and they can't take one themselves. You see it with `--list`, and when your server is stopped it says who took the port. It isn't started again.
 
 ## Limits
 
@@ -85,6 +114,17 @@ Agents don't see such a lease, so it can't confuse them, and they can't take one
 - One holder per name. When several sessions wait, any of them can be next.
 - Two agents that hold one thing each and wait for the other's both wait until the time limit.
 - A server that moves itself to the background (a daemon) is not stopped.
+
+Some agents don't say when a turn is over:
+
+- **Codex** runs no hook when a turn fails, for example because of an API error, or when a subagent is interrupted. The lease then stays until the next turn ends or the session closes.
+- **Claude Code** runs no hook when a subagent is stopped. Its leases then stay until the main agent ends its next turn. If agent teams are at work, they stay until the session closes.
+
+Also good to know:
+
+- **Codex** gives plugins only a few environment variables, such as `PATH` and `HOME`. A `command` that needs others must set them itself.
+- **Codex** without a terminal (`codex exec`) refuses tools that need approval. To allow `lease_acquire` there, set `default_tools_approval_mode = "approve"` in `[plugins."lease-please@andykog".mcp_servers.leases]` in your `config.toml`.
+- **Claude Code** moves a wait of more than 2 minutes to the background. The agent can go on, and gets the lease in a later turn.
 
 ## Lease files
 
@@ -110,7 +150,8 @@ Other programs can read the leases, for example to show them or to check a port 
 ```
 
 - `id` is unique for each lease. Sessions can share a process, so `pid` alone doesn't identify the holder.
-- `session` is missing if the lease was taken on the command line.
+- `session` is the id that the agent gives its session. For a subagent of Claude Code it is `<session>/<agent>`. It is missing if the lease was taken on the command line.
+- `cwd` is not a path but `an unknown folder` if Codex doesn't run the hooks.
 - `since` is in milliseconds since 1970.
 - `"yields": true` is there if the lease was taken with `--yield`.
 - `processStart` tells the process from a later one with the same `pid`. On macOS it is the start time in UTC from `ps -o lstart=`. On Linux it is the boot id and the start time from `/proc/<pid>/stat`.
@@ -124,12 +165,24 @@ Next to them are the server logs (`<id>.log`) and files that exist only for a mo
 
 ```
 npm install
-npm run check   # types and tests
-pi -e .         # try it in one session
-src/cli.ts      # the command, without a build
+npm run check             # types and tests
+src/cli.ts                # the command, without a build
+pi -e .                   # try it in one session
+npm run build && claude --plugin-dir .
 ```
 
-[src/leases.ts](src/leases.ts) has the locks, [src/process.ts](src/process.ts) the servers and [src/cli.ts](src/cli.ts) the command. Only [src/index.ts](src/index.ts) depends on Pi. The published command is built to `dist`, because Node doesn't run TypeScript in `node_modules`.
+For OpenCode, add the path of this folder to `plugins` in its config. Codex needs a marketplace file that points to a local copy.
+
+| File | What it does |
+|---|---|
+| [src/leases.ts](src/leases.ts), [src/process.ts](src/process.ts) | The locks and the servers |
+| [src/session.ts](src/session.ts), [src/tools.ts](src/tools.ts) | What an agent session holds, and the tools with their texts |
+| [src/index.ts](src/index.ts) | Pi extension |
+| [src/opencode.ts](src/opencode.ts) | OpenCode plugin |
+| [src/server.ts](src/server.ts), [src/mcp.ts](src/mcp.ts) | MCP server for Claude Code and Codex. The hooks in [.claude-plugin/plugin.json](.claude-plugin/plugin.json) and [.codex-plugin/plugin.json](.codex-plugin/plugin.json) call it when a turn ends |
+| [src/cli.ts](src/cli.ts) | The command |
+
+The command and the MCP server are built to `dist`, because Node doesn't run TypeScript in `node_modules`. They have no dependencies, because Claude Code and Codex don't install any.
 
 ## License
 
