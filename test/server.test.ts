@@ -7,6 +7,7 @@ import { Client as ClientV1 } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport as StdioV1 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
+import type { Lease } from "../src/leases.ts";
 import { isListening } from "../src/process.ts";
 import { MAX_WAIT_MINUTES } from "../src/tools.ts";
 import { freePort, serverCommand, tempDir, until } from "./helpers.ts";
@@ -204,8 +205,13 @@ describe("Codex", () => {
     await agent.hook("Interrupt");
     expect(Date.now() - start).toBeLessThan(1_000);
     expect(await heldNames()).toEqual(["web"]);
-    await until(async () => (await heldNames()).length === 0);
+
+    // The next turn can want the lease again before it is gone.
+    await sleep(300);
+    const [{ id }] = (await new LeaseStore(dir).list()) as [Lease];
+    expect(await agent.acquire("web")).toMatch(/^You hold web\./);
     expect(await isListening(port)).toBe(false);
+    expect(await new LeaseStore(dir).list()).toEqual([expect.objectContaining({ name: "web", id: expect.not.stringMatching(id) })]);
   });
 });
 

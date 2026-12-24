@@ -46,6 +46,8 @@ export class LeaseSession {
   readonly #held = new Map<string, Lease>();
   /** The acquire calls that still run, by name. */
   readonly #running = new Map<string, Promise<unknown>>();
+  /** The leases that are being released, by name. A server can need seconds to stop. */
+  readonly #releasing = new Map<string, Promise<void>>();
   /** Ids of the leases of other sessions that the agent was told about. */
   readonly #seen = new Set<string>();
   readonly #onChange: (held: string[], waitingFor?: string) => void;
@@ -60,9 +62,10 @@ export class LeaseSession {
   /** Takes a lease, or shows leases that the agent should know first. Returns the reply for the agent. */
   async acquire(params: AcquireParams, context: CallContext): Promise<string> {
     const name = normalizeName(params.name);
-    // Agents can make several calls at once. A second one for the same name would wait for our own lease.
-    for (let other; (other = this.#running.get(name)); ) await other.catch(() => {});
     const signal = AbortSignal.any([this.#abort.signal, ...(context.signal ? [context.signal] : [])]);
+    // Agents can make several calls at once, and take a lease again while it is still being released.
+    // Without this, the call would wait for our own lease, or say that we hold one that is about to go.
+    for (let other; (other = this.#running.get(name) ?? this.#releasing.get(name)); ) await other.catch(() => {});
     signal.throwIfAborted();
     const call = this.#acquire(name, params, { ...context, signal });
     this.#running.set(name, call);
@@ -130,7 +133,15 @@ export class LeaseSession {
     this.#onChange([...this.#held.keys()], waitingFor);
   }
 
-  async #release(lease: Lease): Promise<void> {
+  #release(lease: Lease): Promise<void> {
+    const running = this.#releasing.get(lease.name);
+    if (running) return running;
+    const release = this.#stopAndRelease(lease).finally(() => this.#releasing.delete(lease.name));
+    this.#releasing.set(lease.name, release);
+    return release;
+  }
+
+  async #stopAndRelease(lease: Lease): Promise<void> {
     try {
       await stopServer(lease);
     } finally {
