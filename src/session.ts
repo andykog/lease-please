@@ -28,7 +28,7 @@ export interface CallContext {
 const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 
 /** One line about a lease. */
-export function describeLease(lease: Lease, ours = false): string {
+function describeLease(lease: Lease, ours = false): string {
   const minutes = Math.floor((Date.now() - lease.since) / 60_000);
   const holder = ours ? "this session" : `${lease.session ? "session" : "command line"} in ${shortPath(lease.cwd)}`;
   const facts = [holder, `held for ${minutes || "less than 1"} min`];
@@ -37,8 +37,8 @@ export function describeLease(lease: Lease, ours = false): string {
   return `- ${lease.name}: ${lease.description} (${facts.join(", ")})`;
 }
 
-export const describeLeases = (leases: Lease[], isOurs?: (lease: Lease) => boolean) =>
-  leases.map((lease) => describeLease(lease, isOurs?.(lease))).join("\n") || "No session holds a lease.";
+const describeLeases = (leases: Lease[], isOurs: (lease: Lease) => boolean) =>
+  leases.map((lease) => describeLease(lease, isOurs(lease))).join("\n") || "No session holds a lease.";
 
 export class LeaseSession {
   readonly #store = new LeaseStore(defaultDir(), stopServer);

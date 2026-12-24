@@ -30,6 +30,18 @@ it.each([
   expect(files(dir)).toEqual([]);
 });
 
+it("lists the leases of agents and of the command line", async () => {
+  const store = new LeaseStore(tempDir());
+  expect(await startCli(store.dir, ["--list"]).done).toBe("No session holds a lease.\n");
+  await store.acquire(request("app:excel"), now);
+  await store.acquire({ name: "port:3000", description: "npm run dev", cwd: "/work/shop", yields: true }, now);
+  const list = await startCli(store.dir, ["--list"]).done;
+  expect(list.trim().split("\n").sort()).toEqual([
+    "- app:excel: checks the page (session in /work/shop, held for less than 1 min)",
+    "- port:3000: npm run dev (command line in /work/shop, held for less than 1 min, yields to agents)",
+  ]);
+});
+
 it("waits until the lease is free", async () => {
   const store = new LeaseStore(tempDir());
   const lease = await store.acquire(request("app:excel"), now);

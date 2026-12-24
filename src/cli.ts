@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** `lease-please [options] command`: runs a command while it holds a lease. For people, scripts and other agents. */
+/** `lease-please [options] command`: runs a command while it holds a lease. `--list` shows all leases. For people, scripts and other agents. */
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,8 +9,10 @@ import { parseArgs } from "node:util";
 import { defaultDir, LeaseStore, normalizeName, processStart } from "./leases.ts";
 import type { Lease } from "./leases.ts";
 import { checkPortIsFree, stopServer } from "./process.ts";
+import { LeaseSession } from "./session.ts";
 
 const HELP = `Usage: lease-please [options] command [arguments]
+       lease-please --list
 
 Takes a lease, runs the command and gives the lease back when the command ends.
 If someone else holds the lease, waits until it is free.
@@ -19,6 +21,7 @@ If someone else holds the lease, waits until it is free.
   --name <name>         name of the lease, such as app:excel. Needed without --port
   --description <text>  what other agents see. Default: the command
   --yield               let agents stop the command when they need the name or the port
+  --list                show all leases on this machine
   --help                show this text
 
 Options come before the command. For shell syntax: lease-please --port 3000 sh -c "a && b"`;
@@ -28,6 +31,7 @@ const options = {
   name: { type: "string" },
   description: { type: "string" },
   yield: { type: "boolean" },
+  list: { type: "boolean" },
   help: { type: "boolean" },
 } as const;
 
@@ -39,7 +43,8 @@ function parse(args: string[]) {
   const start = tokens.find((token) => token.kind === "positional")?.index ?? args.length;
   const { values } = parseArgs({ args: args.slice(0, start), options });
   const [command, ...rest] = args.slice(start);
-  if (values.help) return undefined;
+  if (values.help) return "help";
+  if (values.list) return "list";
   if (!command) throw new Error("Which command? See lease-please --help.");
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65_536)) throw new Error(`Invalid port ${values.port}.`);
@@ -52,8 +57,8 @@ const describe = (lease: Lease) => `${lease.name} (${lease.description}, in ${le
 
 async function main(args: string[]): Promise<number> {
   const parsed = parse(args);
-  if (!parsed) {
-    console.log(HELP);
+  if (typeof parsed === "string") {
+    console.log(parsed === "help" ? HELP : await new LeaseSession().listAll());
     return 0;
   }
   const { command, rest, port, name, yields } = parsed;
