@@ -1,0 +1,45 @@
+// A separate process that uses leases. Usage: worker.ts <mode> <dir> <name>
+import { appendFileSync, closeSync, openSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { LeaseStore } from "../../src/leases.ts";
+
+const [mode, dir, name] = process.argv.slice(2) as [string, string, string];
+const request = { name, description: mode, session: `worker-${process.pid}`, cwd: process.cwd() };
+const wait = { timeoutMs: 30_000, pollMs: 5 };
+
+const modes: Record<string, () => Promise<void>> = {
+  /** Takes the lease and never gives it back. */
+  async hold() {
+    await new LeaseStore(dir).acquire(request, wait);
+    console.log("held");
+    await sleep(60_000);
+  },
+
+  /** Takes and releases the lease. Fails if another worker is inside at the same time. */
+  async use() {
+    const store = new LeaseStore(dir, async (dead) => {
+      appendFileSync(join(dir, "cleaned"), `${dead.id}\n`);
+      await sleep(20);
+    });
+    for (let i = 0; i < 5; i++) {
+      const lease = await store.acquire(request, wait);
+      const inside = join(dir, "inside");
+      closeSync(openSync(inside, "wx")); // throws if it exists
+      await sleep(5);
+      rmSync(inside);
+      store.release(lease);
+    }
+  },
+
+  /** Starts to clean up a dead lease and hangs in the middle. */
+  async "clean-up-forever"() {
+    const store = new LeaseStore(dir, async () => {
+      console.log("cleaning");
+      await sleep(60_000);
+    });
+    await store.list();
+  },
+};
+
+await modes[mode]!();
