@@ -1,0 +1,13 @@
+{
+  "name": "andykog",
+  "description": "Plugins by Andrew Kogut for Claude Code and Codex",
+  "owner": { "name": "Andrew Kogut", "email": "mail@akogut.com" },
+  "plugins": [
+    {
+      "name": "lease-please",
+      "description": "Lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen.",
+      "source": { "source": "npm", "package": "lease-please" },
+      "engines": { "claude-code": ">=2.1.335" }
+    }
+  ]
+}

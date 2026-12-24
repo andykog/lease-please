@@ -6,5 +6,5 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/cli.ts"]
+  "include": ["src/cli.ts", "src/server.ts"]
 }

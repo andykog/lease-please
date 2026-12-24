@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /** Connects the leases to Claude Code and Codex: an MCP server for the tools, whose hooks release leases when a turn ends. */
 
 import { readFileSync } from "node:fs";
@@ -14,15 +13,15 @@ import type { ToolName } from "./tools.ts";
  * Claude Code fills missing fields with empty text. Codex fails the hook, so there it gets only fields that always exist.
  */
 const HOOK = "lease_hook";
-interface HookArguments {
-  /** `call`: a lease tool is about to run. `end`: the turn is over. `interrupt`: the user stopped the turn. */
-  event: "call" | "end" | "interrupt";
-  session: string;
-  cwd: string;
-  /** Claude Code only: the subagent, and the id of the tool call. */
-  agent?: string;
-  call?: string;
-}
+type HookArguments =
+  /** A lease tool is about to run. Claude Code adds the subagent, if there is one, and the id of the tool call. */
+  | { event: "call"; session: string; cwd: string; agent?: string; call?: string }
+  /** The turn is over. */
+  | { event: "end" }
+  /** The user stopped the turn. */
+  | { event: "interrupt" }
+  /** Claude Code only. In Codex, a subagent is a thread like any other. */
+  | { event: "subagent-end"; agent: string };
 
 /** An agent or subagent. Subagents of Claude Code share one server; Codex starts one for each. */
 interface Agent {
@@ -32,6 +31,8 @@ interface Agent {
   cwd?: string;
 }
 
+/** Id of the main agent in Claude Code. */
+const MAIN = "main";
 const agents = new Map<string, Agent>();
 /** Claude Code only: which agent makes the tool call with this id. The call itself doesn't say. */
 const callers = new Map<string, string>();
@@ -44,24 +45,24 @@ function getAgent(id: string): Agent {
 
 const threadOf = (meta: ToolCall["meta"]) => meta.threadId as string | undefined;
 
-async function runHook({ event, session, cwd, agent: subagent = "", call }: HookArguments, meta: ToolCall["meta"]): Promise<void> {
-  const id = threadOf(meta) ?? subagent;
-  if (event === "call") {
+async function runHook(hook: HookArguments, meta: ToolCall["meta"]): Promise<void> {
+  const main = threadOf(meta) ?? MAIN;
+  if (hook.event === "call") {
+    const { session, cwd, agent: subagent, call } = hook;
+    const id = subagent || main;
     Object.assign(getAgent(id), { cwd, session: subagent ? `${session}/${subagent}` : session });
     if (call) callers.set(call, id);
-    return;
-  }
-  const leases = agents.get(id)?.leases;
-  if (!leases) return;
-  if (event === "end") {
-    // A subagent doesn't come back, so nobody would release what its background call gets later.
-    await (subagent ? leases.close() : leases.endTurn());
-  } else if (event === "interrupt") {
+  } else if (hook.event === "end") {
+    await agents.get(main)?.leases.endTurn();
+  } else if (hook.event === "interrupt") {
     // Codex allows this hook 3 seconds, and a server can need longer to stop. So the hook doesn't wait.
     // Claude Code cancels the running calls just after the hook. They clean up themselves, but one can end in between.
     void sleep(100)
-      .then(() => leases.endTurn())
+      .then(() => agents.get(main)?.leases.endTurn())
       .catch((error: Error) => console.error(`lease-please: ${error.message}`));
+  } else if (hook.agent) {
+    // A subagent may not come back, so nobody would release what its background call gets later.
+    await agents.get(hook.agent)?.leases.close();
   }
 }
 
@@ -70,7 +71,7 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
   const call = meta["claudecode/toolUseId"] as string | undefined;
   const caller = call && callers.get(call);
   if (call) callers.delete(call);
-  const { leases, cwd, session } = getAgent(thread ?? caller ?? "");
+  const { leases, cwd, session } = getAgent(thread ?? caller ?? MAIN);
   const hooksRun = cwd !== undefined && (thread !== undefined || caller !== undefined);
 
   // Codex runs the server in the folder of the plugin, so only the hook knows where the agent works.

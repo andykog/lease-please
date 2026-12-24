@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Client as ClientV2 } from "@modelcontextprotocol/client";
 import { StdioClientTransport as StdioV2 } from "@modelcontextprotocol/client/stdio";
@@ -7,6 +7,7 @@ import { StdioClientTransport as StdioV1 } from "@modelcontextprotocol/sdk/clien
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import { isListening } from "../src/process.ts";
+import { MAX_WAIT_MINUTES } from "../src/tools.ts";
 import { freePort, serverCommand, tempDir, until } from "./helpers.ts";
 
 let dir: string;
@@ -45,15 +46,30 @@ async function connect(version: "v1" | "v2" = "v2") {
 }
 type Connection = Awaited<ReturnType<typeof connect>>;
 
+const readJson = (path: string) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+const claudePlugin = readJson(".claude-plugin/plugin.json");
+const codexPlugin = readJson(".codex-plugin/plugin.json");
+
+/** Runs the hook that a plugin has for an event, with the fields of that event. `fill` gives the value of a missing field. */
+function runHook({ call }: Connection, hooks: any, event: string, fields: Record<string, string>, fill: (field: string) => string, meta = {}) {
+  const [{ hooks: [{ tool, input }] }] = hooks[event];
+  const args = Object.entries(input as Record<string, string>).map(([key, value]) => [key, value.replace(/\$\{(\w+)\}/g, (_, field) => fields[field] ?? fill(field))]);
+  return call(tool, Object.fromEntries(args), meta);
+}
+
 /** An agent in Codex: every call has the id of its thread. */
-function codex({ call }: Connection, thread = "thread-1") {
+function codex(connection: Connection, thread = "thread-1") {
+  const { call } = connection;
   const cwd = tempDir();
-  const hook = (event: string) => call("lease_hook", { event, session: "s", cwd }, { threadId: thread });
+  const fail = (field: string) => {
+    throw new Error(`hook input placeholder ${field} was not found`);
+  };
+  const hook = (event: string) => runHook(connection, codexPlugin.hooks.hooks, event, { session_id: "s", cwd }, fail, { threadId: thread });
   return {
     cwd,
     hook,
     acquire: async (name: string, more: object = {}, options?: Options) => {
-      await hook("call");
+      await hook("PreToolUse");
       return call("lease_acquire", { name, description: "for a test", ...more }, { threadId: thread }, options);
     },
   };
@@ -61,13 +77,14 @@ function codex({ call }: Connection, thread = "thread-1") {
 
 let calls = 0;
 /** An agent in Claude Code: only the hook knows which agent makes a call. */
-function claude({ call, cwd }: Connection, agent = "") {
-  const hook = (event: string, id = "") => call("lease_hook", { event, session: "s", cwd, agent, call: id });
+function claude(connection: Connection, agent?: string) {
+  const { call, cwd } = connection;
+  const hook = (event: string, fields: object = {}) => runHook(connection, claudePlugin.hooks, event, { session_id: "s", cwd, ...(agent && { agent_id: agent }), ...fields }, () => "");
   return {
     hook,
     use: async (tool: string, args: object = {}, options?: Options) => {
       const id = `toolu_${++calls}`;
-      await hook("call", id);
+      await hook("PreToolUse", { tool_use_id: id });
       return call(tool, args, { "claudecode/toolUseId": id }, options);
     },
     acquire(name: string, options?: Options) {
@@ -102,7 +119,7 @@ describe.each(["v1", "v2"] as const)("with the official %s client", (version) =>
     expect(await b.call("lease_list", {})).toContain("- screen:");
     abort.abort();
     await expect(waiting).rejects.toThrow();
-    await codex(a).hook("end");
+    await codex(a).hook("Stop");
     await new Promise((resolve) => setTimeout(resolve, 1_200)); // longer than the time between two tries
     expect(await heldNames()).toEqual([]);
   });
@@ -127,6 +144,26 @@ it("says which arguments are wrong", async () => {
   expect(await acquire({ command: null, port: null })).toMatch(/^You hold x\./);
 });
 
+describe("plugin files", () => {
+  const { version } = readJson("package.json");
+
+  it("start the built server and call its hook tool", () => {
+    expect(claudePlugin).toMatchObject({ name: "lease-please", version, mcpServers: { leases: { args: ["${CLAUDE_PLUGIN_ROOT}/dist/server.js"] } } });
+    expect(codexPlugin).toMatchObject({ name: "lease-please", version, mcpServers: { leases: { args: ["./dist/server.js"], cwd: "." } } });
+    for (const [hooks, server, tool] of [
+      [claudePlugin.hooks, "plugin:lease-please:leases", "mcp__plugin_lease-please_leases__lease_release"],
+      [codexPlugin.hooks.hooks, "leases", "mcp__leases__lease_release"],
+    ]) {
+      for (const [group] of Object.values<any>(hooks)) expect(group.hooks).toEqual([expect.objectContaining({ type: "mcp_tool", server, tool: "lease_hook" })]);
+      expect(tool).toMatch(new RegExp(`^${hooks.PreToolUse[0].matcher}$`));
+    }
+  });
+
+  it("give Codex more time than the longest wait", () => {
+    expect(codexPlugin.mcpServers.leases.tool_timeout_sec).toBeGreaterThan(MAX_WAIT_MINUTES * 60 + 120); // and the start of a server
+  });
+});
+
 describe("Codex", () => {
   it("runs the server in the folder of the agent and stops it at the end of the turn", async () => {
     const [agent, port] = [codex(await connect()), await freePort()];
@@ -134,7 +171,7 @@ describe("Codex", () => {
     expect(reply).toContain("When your turn ends, the lease ends too and the server stops.");
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(agent.cwd);
     expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "s", cwd: agent.cwd });
-    expect(await agent.hook("end")).toBe(""); // Codex rejects other text
+    expect(await agent.hook("Stop")).toBe(""); // Codex rejects other text
     expect(readdirSync(dir)).toEqual([]);
     expect(await isListening(port)).toBe(false);
   });
@@ -145,7 +182,7 @@ describe("Codex", () => {
     await a.acquire("app:excel");
     expect(await b.acquire("screen")).toContain("Nothing taken yet. Other sessions hold:\n- app:excel:");
     await b.acquire("screen");
-    await a.hook("end");
+    await a.hook("SubagentStop");
     expect(await heldNames()).toEqual(["screen"]);
   });
 
@@ -163,7 +200,7 @@ describe("Codex", () => {
     const [agent, port] = [codex(await connect()), await freePort()];
     await agent.acquire("web", { command: serverCommand(port, 'process.on("SIGTERM", () => setTimeout(() => process.exit(), 1500))'), port });
     const start = Date.now();
-    await agent.hook("interrupt");
+    await agent.hook("Interrupt");
     expect(Date.now() - start).toBeLessThan(1_000);
     expect(await heldNames()).toEqual(["web"]);
     await until(async () => (await heldNames()).length === 0);
@@ -182,11 +219,20 @@ describe("Claude Code", () => {
     expect(await sub.use("lease_release", { name: "app:excel" })).toBe("This session doesn't hold app:excel.");
 
     const waiting = sub.acquire("app:excel");
-    await main.hook("end");
+    await main.hook("Stop");
     expect(await waiting).toMatch(/^You hold app:excel\./);
     expect(await heldNames()).toEqual(["app:excel", "screen"]);
-    await sub.hook("end");
+    await sub.hook("SubagentStop");
     expect(await heldNames()).toEqual([]);
+  });
+
+  it.each(["Stop", "StopFailure", "Interrupt"])("releases the leases of the main agent on %s", async (event) => {
+    const main = claude(await connect());
+    await main.acquire("screen");
+    await main.hook("TeammateIdle"); // the agent id can be missing: not about the main agent
+    expect(await heldNames()).toEqual(["screen"]);
+    await main.hook(event);
+    await until(async () => (await heldNames()).length === 0);
   });
 
   it("lets a call that moved to the background go on after the turn, but not after a subagent ends", async () => {
@@ -198,12 +244,12 @@ describe("Claude Code", () => {
     const [mainWaits, subWaits] = [main.acquire("screen", options), sub.acquire("screen", options)];
     subWaits.catch(() => {});
     await until(() => waits === 2);
-    await main.hook("end");
-    await sub.hook("end");
+    await main.hook("Stop");
+    await sub.hook("SubagentStop");
     await expect(subWaits).rejects.toThrow("aborted");
-    await other.hook("end");
+    await other.hook("Stop");
     expect(await mainWaits).toMatch(/^You hold screen\./);
-    await main.hook("end");
+    await main.hook("Stop");
     expect(await heldNames()).toEqual([]);
   });
 
@@ -213,7 +259,7 @@ describe("Claude Code", () => {
     let waits = 0;
     const both = [1, 2].map(() => main.acquire("screen", { onprogress: () => void waits++ }));
     await until(() => waits > 0);
-    await other.hook("end");
+    await other.hook("Stop");
     for (const reply of await Promise.all(both)) expect(reply).toMatch(/^You hold screen\./);
   });
 
