@@ -37,7 +37,7 @@ describe("one process", () => {
     await expect(b.acquire(request("screen", "b"), now)).rejects.toThrow("screen is still held by a session in /work/shop (screen for a)");
 
     const holders: string[] = [];
-    const waiting = b.acquire(request("screen", "b"), { ...soon, onWait: (holder) => holders.push(holder.session) });
+    const waiting = b.acquire(request("screen", "b"), { ...soon, onWait: (holder) => holders.push(holder.session!) });
     a.release(first);
     const second = await waiting;
     expect(second.session).toBe("b");
@@ -46,6 +46,21 @@ describe("one process", () => {
     a.release(first); // an old lease must not remove the new one
     expect(() => a.update(first)).toThrow("was lost");
     expect(await a.list()).toEqual([second]);
+  });
+
+  it("gives a yielding lease to whoever asks, and tells the old holder", async () => {
+    const released: boolean[] = [];
+    // The holder notices that its server stops and releases, while the lease is being taken.
+    const store: LeaseStore = new LeaseStore(tempDir(), async (lease) => void released.push(store.release(lease)));
+    const mine = await store.acquire({ ...request("port:3000"), yields: true }, now);
+    const next = await store.acquire(request("port:3000", "b"), now);
+    expect(released).toEqual([false]);
+    expect(() => store.update(mine)).toThrow("was lost");
+    expect(store.release(mine)).toBe(false);
+    expect(await store.list()).toEqual([next]);
+    await expect(store.acquire({ ...request("port:3000"), yields: true }, now)).rejects.toThrow("still held"); // yielding doesn't take
+    expect(store.release(next)).toBe(true);
+    expect(files(store.dir)).toEqual([]);
   });
 
   it("stops waiting when the signal aborts", async () => {
@@ -84,6 +99,13 @@ describe("several processes", () => {
     const workers = Array.from({ length: 8 }, () => startWorker("use", dir, "screen"));
     await Promise.all(workers.map((worker) => worker.done));
     expect(files(dir)).toEqual([]);
+  }, 60_000);
+
+  it("lets one in at a time while yielding leases are taken away", async () => {
+    const dir = tempDir();
+    const workers = ["yield", "yield", "use", "use", "use", "use"].map((mode) => startWorker(mode, dir, "screen"));
+    await Promise.all(workers.map((worker) => worker.done)); // "use" fails if two are inside at once
+    expect(files(dir).filter((file) => file !== "cleaned")).toEqual([]);
   }, 60_000);
 
   it("takes over from a holder that was killed", async () => {

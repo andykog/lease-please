@@ -55,7 +55,28 @@ For you: the status line shows what the session holds or waits for, and `/leases
 **Servers.** `command` runs in the session's folder and must stay in the foreground. When the lease ends, the command and everything it started get SIGTERM, and SIGKILL after 5 seconds. The agent gets the path of the log file. If something else already uses the port, the call fails and says which process it is. lease-please never stops a process that it didn't start.
 
 > [!WARNING]
-> `command` is a shell command. An extension that checks or blocks only the `bash` tool doesn't see it. If you use one, make it check `lease_acquire` too.
+> The `command` of `lease_acquire` is a shell command. An extension that checks or blocks only the `bash` tool doesn't see it. If you use one, make it check `lease_acquire` too.
+
+## Command line
+
+You can take leases outside Pi too: for your own dev server, in a script, or for other coding agents that can run a shell command.
+
+```
+lease-please --port 3000 npm run dev
+lease-please --name app:excel ./export.sh
+```
+
+It waits until the lease is free, runs the command, and gives the lease back when the command ends. Options come before the command: everything from the first other word on belongs to the command. `--port 3000` also names the lease `port:3000`. See `lease-please --help` for the rest.
+
+**Let agents take over your dev server.** With `--yield`, an agent that needs the name or the port stops your command and takes its place:
+
+```
+lease-please --yield --port 3000 npm run dev
+```
+
+Agents don't see such a lease, so it can't confuse them, and they can't take one themselves. You see it in `/leases`, and when your server is stopped it says who took the port. It isn't started again.
+
+`pi install` doesn't put the command on your `PATH`. Install it with `npm install -g lease-please`, or use the copy that Pi has: `~/.pi/agent/npm/node_modules/.bin/lease-please`.
 
 ## Limits
 
@@ -89,13 +110,15 @@ Other programs can read the leases, for example to show them or to check a port 
 ```
 
 - `id` is unique for each lease. Sessions can share a process, so `pid` alone doesn't identify the holder.
+- `session` is missing if the lease was taken on the command line.
 - `since` is in milliseconds since 1970.
+- `"yields": true` is there if the lease was taken with `--yield`.
 - `processStart` tells the process from a later one with the same `pid`. On macOS it is the start time in UTC from `ps -o lstart=`. On Linux it is the boot id and the start time from `/proc/<pid>/stat`.
-- `server` is there only if the lease has a `command`. Its `pid` is also the process group id.
+- `server` is there only if the lease has a command.
 
-A lease is dead when no process has that `pid` and `processStart`. Don't delete the file of a dead lease: two programs that do this at the same time can delete each other's new lease. A pi session removes it safely.
+A lease is dead when no process has that `pid` and `processStart`. Don't delete the file of a dead lease: two programs that do this at the same time can delete each other's new lease. The next session that looks at the leases removes it safely.
 
-Next to them are the server logs (`<id>.log`) and files that exist only for a moment (`.tmp`, `.cleanup`).
+Next to them are the server logs (`<id>.log`) and files that exist only for a moment (`.tmp`, `.claim`).
 
 ## Development
 
@@ -103,9 +126,10 @@ Next to them are the server logs (`<id>.log`) and files that exist only for a mo
 npm install
 npm run check   # types and tests
 pi -e .         # try it in one session
+src/cli.ts      # the command, without a build
 ```
 
-[src/leases.ts](src/leases.ts) has the locks and [src/process.ts](src/process.ts) the servers. Neither depends on Pi.
+[src/leases.ts](src/leases.ts) has the locks, [src/process.ts](src/process.ts) the servers and [src/cli.ts](src/cli.ts) the command. Only [src/index.ts](src/index.ts) depends on Pi. The published command is built to `dist`, because Node doesn't run TypeScript in `node_modules`.
 
 ## License
 

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -16,6 +16,7 @@ export function tempDir(): string {
 
 export interface Worker {
   child: ChildProcess;
+  errors: () => string;
   /** Resolves when the worker prints this line. */
   said: (line: string) => Promise<void>;
   /** Kills the worker without any chance to clean up. */
@@ -25,23 +26,29 @@ export interface Worker {
 }
 
 /** Runs test/fixtures/worker.ts in its own process. */
-export function startWorker(mode: string, dir: string, name: string, ...more: string[]): Worker {
-  const file = fileURLToPath(new URL("./fixtures/worker.ts", import.meta.url));
-  const child = spawn(process.execPath, ["--no-warnings", file, mode, dir, name, ...more], { stdio: ["ignore", "pipe", "pipe"] });
+export const startWorker = (mode: string, dir: string, name: string, ...more: string[]) => start("./fixtures/worker.ts", [mode, dir, name, ...more]);
+
+/** Runs the lease-please command. */
+export const startCli = (dir: string, args: string[], cwd = dir) => start("../src/cli.ts", args, { cwd, env: { ...process.env, LEASE_PLEASE_DIR: dir } });
+
+function start(path: string, args: string[], options: SpawnOptions = {}): Worker {
+  const file = fileURLToPath(new URL(path, import.meta.url));
+  const child = spawn(process.execPath, ["--no-warnings", file, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
   onTestFinished(() => void child.kill("SIGKILL"));
   let output = "";
   let errors = "";
-  child.stdout.on("data", (chunk) => (output += chunk));
-  child.stderr.on("data", (chunk) => (errors += chunk));
+  child.stdout!.on("data", (chunk) => (output += chunk));
+  child.stderr!.on("data", (chunk) => (errors += chunk));
   const closed = new Promise<number | null>((resolve) => child.on("close", resolve));
   const done = closed.then((code) => {
-    if (code !== 0) throw new Error(`worker ${mode} ended with ${code}: ${errors}`);
+    if (code !== 0) throw new Error(`ended with ${code}: ${errors}`);
     return output;
   });
   done.catch(() => {}); // a killed worker is not an unhandled rejection
   return {
     child,
     done,
+    errors: () => errors,
     said: (line) => until(() => (output.split("\n").includes(line) ? true : child.exitCode !== null ? Promise.reject(new Error(errors)) : false)),
     kill: async () => {
       child.kill("SIGKILL");

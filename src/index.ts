@@ -30,10 +30,15 @@ export default function leasePlease(pi: ExtensionAPI): void {
 
   function describe(lease: Lease): string {
     const minutes = Math.floor((Date.now() - lease.since) / 60_000);
-    const facts = [isOurs(lease) ? "this session" : `session in ${shortPath(lease.cwd)}`, `held for ${minutes || "less than 1"} min`];
+    const holder = isOurs(lease) ? "this session" : `${lease.session ? "session" : "command line"} in ${shortPath(lease.cwd)}`;
+    const facts = [holder, `held for ${minutes || "less than 1"} min`];
     if (lease.server?.port) facts.push(`server on port ${lease.server.port}`);
+    if (lease.yields) facts.push("yields to agents");
     return `- ${lease.name}: ${lease.description} (${facts.join(", ")})`;
   }
+
+  /** What agents see. A yielding lease is never in their way, so they don't have to know about it. */
+  const listForAgent = async () => (await store.list()).filter((lease) => !lease.yields);
 
   /** The leases of other sessions that the agent doesn't know yet. After this call it does. */
   function takeUnseen(leases: Lease[]): Lease[] {
@@ -72,7 +77,7 @@ export default function leasePlease(pi: ExtensionAPI): void {
     // sees the port open, whoever opened it. A lease stores its server before the port opens, so the
     // second check always finds the other one.
     const checkPort = async () => {
-      const other = (await store.list()).find(({ id, server }) => id !== lease.id && port !== undefined && server?.port === port);
+      const other = port === undefined ? undefined : await store.findPortHolder(port, lease);
       if (other) throw new Error(`Port ${port} belongs to another lease, so ${lease.name} was released:\n${describe(other)}\nTo use the port, acquire ${other.name}.`);
     };
     await checkPort();
@@ -88,6 +93,8 @@ export default function leasePlease(pi: ExtensionAPI): void {
       },
     });
     await checkPort();
+    // The port could belong to a yielding server that started together with ours and is stopped now.
+    if (!(await isRunning(lease.server!))) throw new Error(`\`${command}\` could not keep its port, so ${lease.name} was released. Try again.`);
   }
 
   async function acquire(params: AcquireParams, signal: AbortSignal | undefined, say: (text: string) => void, ctx: ExtensionContext): Promise<string> {
@@ -98,7 +105,7 @@ export default function leasePlease(pi: ExtensionAPI): void {
     if (port !== undefined && !command) throw new Error("`port` only works with `command`. To lease a port without a server, put it in the name.");
 
     if (!lease) {
-      const leases = await store.list();
+      const leases = await listForAgent();
       if (!leases.some((other) => other.name === name)) {
         const unseen = takeUnseen(leases);
         if (unseen.length > 0) {
@@ -141,7 +148,7 @@ export default function leasePlease(pi: ExtensionAPI): void {
     const lines = [`You hold ${name}.`];
     if (command) lines.push(`\`${command}\` runs in ${shortPath(ctx.cwd)}${port === undefined ? "" : ` on port ${port}`}. Its output is in ${store.logPath(lease)}.`);
     lines.push(`Call lease_release as soon as you are done. When your turn ends, the lease ends too${command ? " and the server stops" : ""}.`);
-    const unseen = takeUnseen(await store.list());
+    const unseen = takeUnseen(await listForAgent());
     if (unseen.length > 0) {
       lines.push("Other sessions also hold these. If one is the same thing as yours, release yours and acquire it by that name:", ...unseen.map(describe));
     }
@@ -200,7 +207,7 @@ export default function leasePlease(pi: ExtensionAPI): void {
     promptSnippet: "Show the leases of all sessions on this machine",
     parameters: Type.Object({}),
     async execute() {
-      const leases = await store.list();
+      const leases = await listForAgent();
       takeUnseen(leases);
       return result(leases.map(describe).join("\n") || "No session holds a lease.");
     },

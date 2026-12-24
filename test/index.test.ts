@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import leasePlease from "../src/index.ts";
 import { LeaseStore } from "../src/leases.ts";
 import { isListening } from "../src/process.ts";
-import { freePort, listen, serverCommand, tempDir, until } from "./helpers.ts";
+import { freePort, listen, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -143,6 +143,33 @@ describe("other sessions", () => {
     expect(b.state.status).toBeUndefined();
     await a.end();
     expect(await heldNames()).toEqual([]);
+  });
+});
+
+describe("yielding servers from the command line", () => {
+  async function startYielding() {
+    const [cwd, port] = [tempDir(), await freePort()];
+    const cli = startCli(dir, ["--yield", "--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`], cwd);
+    await cli.said("ready");
+    return { cli, cwd, port, server: { command: serverCommand(port), port } };
+  }
+
+  it("are shown to the user but not to agents", async () => {
+    const [a, { port, cwd }] = [session(), await startYielding()];
+    expect(await a.list()).toBe("No session holds a lease.");
+    expect(await a.acquire("screen")).not.toContain(`port:${port}`);
+    await a.leases();
+    expect(a.state.notified).toMatch(new RegExp(`- port:${port}: .*\\(command line in ${cwd}, held for less than 1 min, server on port ${port}, yields to agents\\)`));
+  });
+
+  it.each(["the same name", "another name"])("stop when an agent needs the port under %s", async (which) => {
+    const [a, { cli, port, server }] = [session(), await startYielding()];
+    const name = which === "another name" ? "web" : `port:${port}`;
+    expect(await a.acquire(name, server)).toMatch(new RegExp(`^You hold ${name}`));
+    expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(a.cwd);
+    await expect(cli.done).rejects.toThrow(`stopped, because someone else needs ${name} (${name} for a test, in ${a.cwd})`);
+    expect(await heldNames()).toEqual([name]);
+    expect(a.state.updates).toEqual([]);
   });
 });
 

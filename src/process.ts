@@ -23,9 +23,7 @@ export interface StartOptions {
 
 /** Runs the command and waits until its port listens. Without a port, only checks that it doesn't end at once. */
 export async function startServer({ command, port, cwd, logPath, signal, onSpawn, timeoutMs }: StartOptions): Promise<void> {
-  if (port !== undefined && (await isListening(port))) {
-    throw new Error(`Port ${port} is already in use:\n${await describeListeners(port)}\nlease-please did not start it, so it was not stopped. Use another port, or ask the user.`);
-  }
+  if (port !== undefined) await checkPortIsFree(port);
   signal?.throwIfAborted();
 
   const log = openSync(logPath, "w", 0o600);
@@ -59,6 +57,11 @@ export async function isRunning({ pid, processStart: start, port }: Server): Pro
   return start !== undefined && processStart(pid) === start && (port === undefined || (await isListening(port)));
 }
 
+export async function checkPortIsFree(port: number): Promise<void> {
+  if (!(await isListening(port))) return;
+  throw new Error(`Port ${port} is already in use:\n${await describeListeners(port)}\nlease-please did not start it, so it was not stopped. Use another port, or ask the user.`);
+}
+
 /** Stops the server of a lease with everything it started: SIGTERM, then SIGKILL. */
 export async function stopServer({ server, since }: Lease, graceMs = 5_000): Promise<void> {
   if (!server) return;
@@ -67,16 +70,29 @@ export async function stopServer({ server, since }: Lease, graceMs = 5_000): Pro
   // but only until a reboot. After that, the number can belong to anyone.
   const ours = start === undefined ? since > Date.now() - uptime() * 1000 : start === server.processStart;
   if (!ours) return;
-  signalGroup(server.pid, "SIGTERM");
-  if (await groupEnds(server.pid, graceMs)) return;
-  signalGroup(server.pid, "SIGKILL");
-  await groupEnds(server.pid, 2_000);
+  // Kill takes a negative number as a group. A server from the command line shares the group of its
+  // terminal job, so there the processes are found by their parents.
+  const targets = signalAll([-server.pid], 0) ? [-server.pid] : await processTree(server.pid);
+  signalAll(targets, "SIGTERM");
+  if (await allEnd(targets, graceMs)) return;
+  signalAll(targets, "SIGKILL");
+  await allEnd(targets, 2_000);
 }
 
-/** Returns false if the group is gone. */
-function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
+/** The process and everything that it started. */
+async function processTree(root: number): Promise<number[]> {
+  const rows = (await output("ps", ["-axo", "pid=,ppid="])).trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const tree = [root];
+  for (const parent of tree) tree.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid!)); // grows while it runs
+  return tree;
+}
+
+/** Returns false if all targets are gone. */
+const signalAll = (targets: number[], signal: NodeJS.Signals | 0) => targets.filter((target) => signalOne(target, signal)).length > 0;
+
+function signalOne(target: number, signal: NodeJS.Signals | 0): boolean {
   try {
-    process.kill(-group, signal);
+    process.kill(target, signal);
     return true;
   } catch (error) {
     // EPERM is not the end: macOS returns it for processes that are exiting and still have their port open.
@@ -84,9 +100,9 @@ function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-async function groupEnds(group: number, timeoutMs: number): Promise<boolean> {
+async function allEnd(targets: number[], timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (signalGroup(group, 0)) {
+  while (signalAll(targets, 0)) {
     if (Date.now() >= deadline) return false;
     await sleep(50);
   }

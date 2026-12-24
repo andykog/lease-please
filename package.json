@@ -27,7 +27,11 @@
     "darwin",
     "linux"
   ],
+  "bin": {
+    "lease-please": "dist/cli.js"
+  },
   "files": [
+    "dist",
     "src",
     "README.md",
     "CHANGELOG.md"
@@ -40,7 +44,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
     "check": "npm run typecheck && npm run test",
+    "prepack": "npm run build",
     "prepublishOnly": "npm run check"
   },
   "peerDependencies": {

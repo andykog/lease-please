@@ -48,6 +48,16 @@ const modes: Record<string, () => Promise<void>> = {
     }
   },
 
+  /** Takes a yielding lease again and again and releases it, often while another worker takes it away. */
+  async yield() {
+    const store = new LeaseStore(dir, () => sleep(5));
+    for (let i = 0; i < 40; i++) {
+      const lease = await store.acquire({ ...request, yields: true }, wait);
+      await sleep(Math.random() * 10);
+      store.release(lease);
+    }
+  },
+
   /** Starts to clean up a dead lease and hangs in the middle. */
   async "clean-up-forever"() {
     const store = new LeaseStore(dir, async () => {
