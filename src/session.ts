@@ -49,6 +49,8 @@ export class LeaseSession {
   /** Ids of the leases of other sessions that the agent was told about. */
   readonly #seen = new Set<string>();
   readonly #onChange: (held: string[], waitingFor?: string) => void;
+  /** Stops the running calls. */
+  #abort = new AbortController();
 
   /** `onChange` is called when the session takes, awaits or releases a lease. */
   constructor(onChange: (held: string[], waitingFor?: string) => void = () => {}) {
@@ -60,8 +62,9 @@ export class LeaseSession {
     const name = normalizeName(params.name);
     // Agents can make several calls at once. A second one for the same name would wait for our own lease.
     for (let other; (other = this.#running.get(name)); ) await other.catch(() => {});
-    context.signal?.throwIfAborted();
-    const call = this.#acquire(name, params, context);
+    const signal = AbortSignal.any([this.#abort.signal, ...(context.signal ? [context.signal] : [])]);
+    signal.throwIfAborted();
+    const call = this.#acquire(name, params, { ...context, signal });
     this.#running.set(name, call);
     try {
       return await call;
@@ -96,9 +99,12 @@ export class LeaseSession {
     await Promise.all(this.#finished().map((lease) => this.#release(lease)));
   }
 
-  /** Releases everything, also what a running call has just taken. */
+  /** Stops the running calls and releases everything. The session can take leases again after that. */
   async close(): Promise<void> {
-    await Promise.all([...this.#held.values()].map((lease) => this.#release(lease)));
+    this.#abort.abort();
+    this.#abort = new AbortController();
+    const running = [...this.#running.values()].map((call) => call.catch(() => {}));
+    await Promise.all([this.endTurn(), ...running]);
   }
 
   readonly #isOurs = (lease: Lease) => this.#held.get(lease.name)?.id === lease.id;
