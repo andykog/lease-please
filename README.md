@@ -1,5 +1,7 @@
 # lease-please
 
+![Two robots in a relay race pass on a baton that says port:3000](https://raw.githubusercontent.com/andykog/lease-please/main/docs/images/banner.jpg)
+
 **Lets your coding agents take turns.**
 
 Several agent sessions on one machine get in each other's way when they need the same thing: port 3000, a desktop app, a signed-in browser profile, the screen. lease-please gives them leases. An agent takes a lease before it uses such a thing, others wait until it is free, and the lease ends by itself when the agent stops working.
