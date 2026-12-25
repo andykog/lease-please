@@ -14,6 +14,36 @@ It works in [Pi](https://pi.dev), [Claude Code](https://code.claude.com), [Codex
 https://github.com/user-attachments/assets/f1491372-03e8-44de-867c-1d540f7e58d8
 
 
+## Install
+
+**Pi**
+
+```
+pi install npm:lease-please
+```
+
+**Claude Code**
+
+```
+claude plugin marketplace add andykog/lease-please
+claude plugin install lease-please@andykog
+```
+
+**Codex**
+
+```
+codex plugin marketplace add andykog/lease-please
+codex plugin add lease-please@andykog
+```
+
+Recommended: trust the hooks of lease-please when Codex asks, or in `/hooks`. They release the leases when a turn ends, so you don't rely on agents to do it.
+
+**OpenCode 2**
+
+```
+opencode plugin add lease-please
+```
+
 ## Example
 
 An agent in `~/proj/shop` needs its dev server, so it takes a lease on the port:
@@ -50,36 +80,6 @@ When an agent takes the port, your server stops, and the command prints who took
 `lease-please --list` shows all leases on this machine and who holds them. In Pi, `/leases` does the same.
 
 The command also works for things other than ports, such as `lease-please --name app:excel ./export.sh`. See `lease-please --help` for the rest.
-
-## Install
-
-**Pi**
-
-```
-pi install npm:lease-please
-```
-
-**Claude Code**
-
-```
-claude plugin marketplace add andykog/lease-please
-claude plugin install lease-please@andykog
-```
-
-**Codex**
-
-```
-codex plugin marketplace add andykog/lease-please
-codex plugin add lease-please@andykog
-```
-
-Recommended: trust the hooks of lease-please when Codex asks, or in `/hooks`. They release the leases when a turn ends, so you don't rely on agents to do it.
-
-**OpenCode 2**
-
-```
-opencode plugin add lease-please
-```
 
 ## What agents can do
 
