@@ -79,14 +79,16 @@ async function main(args: string[]): Promise<number> {
       if (leftover?.problem) say(`something uses port ${lease.port}. ${leftover.problem}`);
       await checkPortIsFree(lease.port);
     }
+    // Before the command starts: a signal that came first would end us and leave the command running.
+    // Until the code below has set `lease.server`, no handler runs.
+    process.on("SIGINT", () => {}); // the terminal sends Ctrl+C to the command too: wait until it ends
+    for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopServer(lease));
     // In the foreground of the terminal, so that keys and Ctrl+C reach the command as usual.
     const child = spawn(command, rest, { stdio: "inherit" });
     const ended = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
     ended.catch(() => {}); // handled below
     if (child.pid !== undefined) {
       lease.server = { command: line, pid: child.pid, processStart: processStart(child.pid) };
-      process.on("SIGINT", () => {}); // the terminal sends Ctrl+C to the command too: wait until it ends
-      for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopServer(lease));
       try {
         store.update(lease);
       } catch {

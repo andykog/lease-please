@@ -76,6 +76,11 @@ it("stops the command and its children when it is stopped itself", async () => {
   expect(files(dir)).toEqual([]);
 });
 
+it("stops the command also when the signal comes right after the start", async () => {
+  const cli = startCli(tempDir(), ["--name", "x", "sh", "-c", "kill -TERM $PPID; exec sleep 60"]);
+  await expect(cli.done).rejects.toThrow("ended with 143"); // it only ends when the command has closed the output
+});
+
 it("has its command stopped by the next one when it was killed", async () => {
   const [dir, port] = [tempDir(), await freePort()];
   const args = ["--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`];
