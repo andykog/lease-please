@@ -71,7 +71,6 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@opencode/plugin": "~2.6.7",
     "@types/node": "^22.0.0",
-    "typebox": "~1.4.9",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },

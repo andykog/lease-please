@@ -1,4 +1,4 @@
-/** Connects the leases to pi: four tools, a command, a status line, and release at the end of each turn. */
+/** Connects the leases to pi: three tools, a command, a status line, and release at the end of each turn. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LeaseSession } from "./session.ts";
