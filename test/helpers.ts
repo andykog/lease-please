@@ -33,8 +33,8 @@ export const startCli = (dir: string, args: string[], cwd = dir) => start("../sr
 
 function start(path: string, args: string[], options: SpawnOptions = {}): Worker {
   const file = fileURLToPath(new URL(path, import.meta.url));
-  const child = spawn(process.execPath, ["--no-warnings", file, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
-  onTestFinished(() => void child.kill("SIGKILL"));
+  const child = spawn(process.execPath, ["--no-warnings", file, ...args], { ...options, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  killGroupAfterTest(child.pid!);
   let output = "";
   let errors = "";
   child.stdout!.on("data", (chunk) => (output += chunk));
@@ -61,10 +61,15 @@ function start(path: string, args: string[], options: SpawnOptions = {}): Worker
 export function runInShell(command: string, env: Record<string, string> = {}): number {
   const { PI_SESSION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID, ...clean } = process.env; // an agent can run the tests
   const { pid } = spawn("bash", ["-c", command], { detached: true, stdio: "ignore", env: { ...clean, ...env } });
-  onTestFinished(() => {
-    if (!isGone(-pid!)) process.kill(-pid!, "SIGKILL");
-  });
+  killGroupAfterTest(pid!);
   return pid!;
+}
+
+/** Also stops what the process started and left running, even if the process itself is gone. */
+function killGroupAfterTest(group: number): void {
+  onTestFinished(() => {
+    if (!isGone(-group)) process.kill(-group, "SIGKILL");
+  });
 }
 
 /** A negative number is a process group. */

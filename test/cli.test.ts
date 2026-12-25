@@ -57,9 +57,10 @@ it("doesn't start when the port belongs to someone else", async () => {
   const [dir, { port }] = [tempDir(), await listen()];
   await expect(startCli(dir, ["--port", String(port), "echo"]).done).rejects.toThrow("already in use");
 
-  const server = startCli(dir, ["--name", "web", "--port", String(port + 1), "sleep", "60"]);
+  const free = await freePort();
+  const server = startCli(dir, ["--name", "web", "--port", String(free), "sleep", "60"]);
   await until(() => new LeaseStore(dir).read("web")?.server !== undefined);
-  await expect(startCli(dir, ["--port", String(port + 1), "echo"]).done).rejects.toThrow("To wait for it, use --name web.");
+  await expect(startCli(dir, ["--port", String(free), "echo"]).done).rejects.toThrow("To wait for it, use --name web.");
   server.child.kill();
   await expect(server.done).rejects.toThrow("ended with 143");
   expect(files(dir)).toEqual([]);
@@ -80,6 +81,7 @@ it("has its command stopped by the next one when it was killed", async () => {
   const args = ["--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`];
   const old = startCli(dir, args);
   await old.said("ready");
+  await until(() => new LeaseStore(dir).read(`port:${port}`)?.server !== undefined); // the server can be ready before that
   old.child.kill("SIGKILL"); // its command keeps the output open, so the worker can't be awaited
   const next = startCli(dir, args);
   await next.said("ready");
