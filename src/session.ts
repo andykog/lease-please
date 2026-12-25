@@ -57,7 +57,7 @@ export class LeaseSession {
   readonly #running = new Map<string, Promise<unknown>>();
   /** The leases that are being released, by name. A server can need seconds to stop. */
   readonly #releasing = new Map<string, Promise<void>>();
-  /** Ids of the leases of other sessions that the agent was told about. */
+  /** Ids of the leases of other sessions that the agent was told about in this turn. */
   readonly #seen = new Set<string>();
   readonly #onChange: (held: string[], waitingFor?: string) => void;
   /** Stops the running calls. */
@@ -103,6 +103,7 @@ export class LeaseSession {
 
   /** An idle session must not keep others waiting. Calls that still run in the background go on. */
   async endTurn(): Promise<void> {
+    this.#seen.clear(); // by the next turn, the agent may have forgotten them
     await Promise.all(this.#finished().map((lease) => this.#release(lease)));
   }
 

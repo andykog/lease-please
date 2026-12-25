@@ -108,6 +108,16 @@ describe("other sessions", () => {
     expect(await b.acquire("web-server")).toMatch(/^You hold web-server/);
   });
 
+  it("shows a lease again in the next turn", async () => {
+    const [a, b] = [session(), session()];
+    await a.acquire("app:excel");
+    await b.list();
+    expect(await b.acquire("screen")).toMatch(/^You hold screen/);
+    await b.end();
+    expect(await b.acquire("microsoft-excel")).toContain("Nothing taken yet. Other sessions hold:\n- app:excel:");
+    expect(await b.acquire("microsoft-excel")).toMatch(/^You hold microsoft-excel/);
+  });
+
   it("mentions a lease that was taken at the same moment", async () => {
     const [a, b] = [session(), session()];
     const replies = await Promise.all([a.acquire("port:3000"), b.acquire("web-server")]);
