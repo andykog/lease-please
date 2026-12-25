@@ -12,7 +12,7 @@ The details behind the [readme](../README.md).
 
 **When a lease ends.** When the agent releases it, when its turn ends (also when you press Esc), or when the session closes. If a session crashes, the next one that looks at the leases cleans up after it. Some agents don't always say when a turn is over: see [Notes for each agent](#notes-for-each-agent).
 
-**Waiting.** `lease_acquire` waits 15 minutes, or `wait_minutes` (0 to 60). When several sessions wait, any of them can be next.
+**Waiting.** `lease_acquire` waits 15 minutes, or `wait_minutes` (0 to 60). After that, the agent is told to call it again if it still needs the lease, and to tell you if this keeps happening. When several sessions wait, any of them can be next.
 
 **Names.** Any name works. The agents are told to name the thing and not their task: `port:3000`, `screen`, `app:excel` (the product without the vendor), `browser-profile:work` (the name of the profile's folder). A name from you or the project comes first.
 

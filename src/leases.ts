@@ -49,6 +49,9 @@ export interface WaitOptions {
   pollMs?: number;
 }
 
+/** The wait for a lease took too long. */
+export class StillHeldError extends Error {}
+
 /** Every session must use the same folder. Not in ~/.cache, because cleaners may delete live leases there. */
 export const defaultDir = () => process.env.LEASE_PLEASE_DIR || join(homedir(), ".local", "state", "lease-please");
 
@@ -110,7 +113,7 @@ export class LeaseStore {
       if (Date.now() >= deadline) {
         const minutes = Math.round(timeoutMs / 60_000);
         const by = holder.session ? "a session" : "the command line";
-        throw new Error(`${name} is still held by ${by} in ${shortPath(holder.cwd)} (${holder.description}). Waited ${minutes} min.`);
+        throw new StillHeldError(`${name} is still held by ${by} in ${shortPath(holder.cwd)} (${holder.description}). Waited ${minutes} min.`);
       }
       if (keeps && holder.id !== lastHolder) {
         lastHolder = holder.id;

@@ -135,10 +135,10 @@ describe("other sessions", () => {
     expect(b.state.status).toBe("leases: screen");
   });
 
-  it("gives up after wait_minutes", async () => {
+  it("gives up after wait_minutes and says what to do next", async () => {
     const [a, b] = [session(), session()];
     await a.acquire("screen");
-    await expect(b.acquire("screen", { wait_minutes: 0 })).rejects.toThrow("screen is still held");
+    await expect(b.acquire("screen", { wait_minutes: 0 })).rejects.toThrow(/^screen is still held by .*\nDon't use it without the lease\. .*call lease_acquire again/);
   });
 
   it("stops waiting on Esc and takes nothing", async () => {

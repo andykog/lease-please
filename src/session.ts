@@ -1,6 +1,6 @@
 /** The leases of one agent session, and what its agent is told about them. This file knows nothing about any agent. */
 
-import { defaultDir, LeaseStore, normalizeName, shortPath } from "./leases.ts";
+import { defaultDir, LeaseStore, normalizeName, shortPath, StillHeldError } from "./leases.ts";
 import type { Lease } from "./leases.ts";
 import { endLease, stopLeftover } from "./leftovers.ts";
 import type { LeftoverReport } from "./leftovers.ts";
@@ -41,6 +41,10 @@ const describeLeases = (leases: Lease[], isOurs: (lease: Lease) => boolean) =>
 
 /** What the agent has to do with a lease that it holds. */
 const releaseAdvice = (ending = "When your turn ends or the user stops it, the lease ends too.") => `Call lease_release as soon as you are done. ${ending}`;
+
+/** What the agent has to do when its wait took too long. Nobody loses a place by calling again: there is no queue. */
+const WAIT_ADVICE =
+  "Don't use it without the lease. If you still need it, call lease_acquire again to keep waiting, or do other work first. If this keeps happening, tell the user who holds it.";
 
 export class LeaseSession {
   readonly #store = new LeaseStore(defaultDir(), endLease);
@@ -206,6 +210,9 @@ export class LeaseSession {
           },
         );
         this.#held.set(name, lease);
+      } catch (error) {
+        if (error instanceof StillHeldError) throw new Error(`${error.message}\n${WAIT_ADVICE}`);
+        throw error;
       } finally {
         this.#changed();
       }

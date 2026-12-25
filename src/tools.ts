@@ -28,7 +28,7 @@ export const MAX_WAIT_MINUTES = 60;
 export const TOOLS = {
   lease_acquire: {
     description:
-      "Take exclusive use of something on this machine that agents can't share. Waits while another session holds that name. If others hold leases that you haven't seen in this turn, it takes nothing and shows them first.",
+      "Take exclusive use of something on this machine that agents can't share. Waits while another session holds that name. Read the reply before you go on: you may not have the lease yet.",
     parameters: parameters(
       {
         name: { type: "string", description: "The thing, e.g. `port:3000` or `app:excel`" },
