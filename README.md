@@ -10,6 +10,10 @@ It is an agreement, not a lock: nothing blocks an agent or a person that uses a 
 
 It works in [Pi](https://pi.dev), [Claude Code](https://code.claude.com), [Codex](https://learn.chatgpt.com/docs) and [OpenCode 2](https://opencode.ai), and they all share the same leases. There is nothing to configure.
 
+
+https://github.com/user-attachments/assets/f1491372-03e8-44de-867c-1d540f7e58d8
+
+
 ## Example
 
 An agent in `~/proj/shop` needs its dev server, so it takes a lease on the port:
