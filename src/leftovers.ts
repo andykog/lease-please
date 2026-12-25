@@ -8,9 +8,9 @@
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { processStart } from "./leases.ts";
-import type { Lease, ProcessId } from "./leases.ts";
-import { describeListeners, findListeners, listProcesses, readEnvironment, stopProcesses, stopServer } from "./process.ts";
+import type { Lease, LeaseStore } from "./leases.ts";
+import { describeListeners, findListeners, isListening, listProcesses, processStart, processTree, readEnvironment, stopProcesses, stopServer } from "./process/index.ts";
+import type { ProcessId } from "./process/index.ts";
 
 /** Agents set these for the commands in their shell, and servers inherit them. */
 const SESSION_VARIABLES = ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID"];
@@ -26,6 +26,18 @@ interface Job {
 interface Leftover {
   session: string;
   jobs: Job[];
+  /** Why it is not known if the session left a server. */
+  problem?: string;
+}
+
+/** What the next holder of the port has to know. */
+export interface LeftoverReport {
+  /** The session that asks left it itself. */
+  ours: boolean;
+  /** The server that was stopped or, if it is ours, still runs. */
+  server?: string;
+  /** Why a server that may be a leftover was not stopped. */
+  problem?: string;
 }
 
 const pathOf = (dir: string, port: number) => join(dir, `port-${port}.leftover`);
@@ -39,29 +51,65 @@ export async function endLease(lease: Lease, dir: string): Promise<void> {
   if (lease.session === undefined || lease.port === undefined) return;
   const session = mainSession(lease.session);
   const known = (read(dir, lease.port)?.jobs ?? []).filter(isAlive); // from an earlier turn of this session
-  const found = await findJobs(lease.port, session, lease.since);
-  if (found.some(({ group }) => !known.some((job) => job.group === group))) {
-    writeFileSync(pathOf(dir, lease.port), JSON.stringify({ session, jobs: found } satisfies Leftover), { mode: 0o600 });
-  } else if (known.length === 0) {
-    forget(dir, lease.port);
+  const save = (leftover: Leftover) => writeFileSync(pathOf(dir, lease.port!), JSON.stringify(leftover), { mode: 0o600 });
+  let found: Job[];
+  try {
+    found = await findJobs(lease.port, session, lease.since);
+  } catch (error) {
+    // The lease must end all the same. Who needs the port next is told about it.
+    if (known.length === 0) save({ session, jobs: [], problem: `Can't tell if an agent left it there: ${(error as Error).message}.` });
+    return;
   }
+  if (found.some(({ group }) => !known.some((job) => job.group === group))) save({ session, jobs: found });
+  else if (known.length === 0) forget(dir, lease.port);
 }
 
 /**
  * Stops the server that another session left on the port. Call it when you hold the lease on the port.
- * Returns the server as text, or nothing if there is none. One that `session` left itself keeps running.
+ * Returns nothing if there is none. One that `session` left itself keeps running.
  */
-export async function stopLeftover(port: number, dir: string, session?: string): Promise<{ server: string; ours: boolean } | undefined> {
-  const leftover = read(dir, port);
+export async function stopLeftover(port: number, store: LeaseStore, session?: string): Promise<LeftoverReport | undefined> {
+  const leftover = read(store.dir, port);
   if (!leftover) return undefined;
   const ours = session !== undefined && mainSession(session) === leftover.session;
-  const jobs = await listeningJobs(port, leftover.jobs.filter(isAlive));
-  const server = jobs.length > 0 ? await describeListeners(port) : undefined;
-  if (!ours) {
-    if (server) await stopProcesses(jobs.flatMap((job) => (job.whole ? [-job.group] : job.processes.map(({ pid }) => pid))));
-    forget(dir, port);
+  try {
+    const { problem } = leftover;
+    if (problem) return (await isListening(port)) ? { ours, problem } : undefined;
+    const jobs = await listeningJobs(port, leftover.jobs.filter(isAlive));
+    const server = jobs.length > 0 ? await describeListeners(port) : undefined;
+    if (!server) return undefined;
+    if (!ours) {
+      const targets = await findTargets(port, jobs, store);
+      if (!targets) return { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
+      await stopProcesses(targets);
+    }
+    return { ours, server };
+  } catch (error) {
+    return { ours, problem: `Can't tell if an agent left it there: ${(error as Error).message}.` };
+  } finally {
+    if (!ours) forget(store.dir, port);
   }
-  return server === undefined ? undefined : { server, ours };
+}
+
+/**
+ * What to stop, so that the jobs free the port. One command can start servers on several ports, and
+ * those on ports with a lease must stay, with all that runs around them. Undefined if the port needs one of these.
+ */
+async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promise<number[] | undefined> {
+  const leased = (await store.list()).flatMap((lease) => (lease.port === undefined || lease.port === port ? [] : [lease.port]));
+  const [listeners, others, rows] = await Promise.all([findListeners(port), Promise.all(leased.map(findListeners)), listProcesses()]);
+  const parents = new Map(rows.map(({ pid, parent }) => [pid, parent]));
+  const keep = new Set<number>();
+  for (const server of others.flat()) {
+    for (let pid: number | undefined = server; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
+    for (const pid of processTree(server, rows)) keep.add(pid);
+  }
+  if (listeners.some((pid) => keep.has(pid))) return undefined;
+  return jobs.flatMap((job) => {
+    if (!job.whole) return job.processes.map(({ pid }) => pid);
+    const members = rows.filter(({ group }) => group === job.group).map(({ pid }) => pid);
+    return members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
+  });
 }
 
 /** The servers on the port that the session started since then. */

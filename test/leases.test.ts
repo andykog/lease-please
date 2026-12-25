@@ -1,8 +1,10 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isAlive, LeaseStore, normalizeName, processStart } from "../src/leases.ts";
+import { LeaseStore, normalizeName } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
+import { isAlive, processStart } from "../src/process/index.ts";
 import { startWorker, tempDir } from "./helpers.ts";
 
 const request = (name: string, session = "me") => ({ name, description: `${name} for ${session}`, session, cwd: "/work/shop" });
@@ -62,6 +64,12 @@ describe("one process", () => {
     await expect(store.acquire({ ...request("port:3000"), yields: true }, now)).rejects.toThrow("still held"); // yielding doesn't take
     expect(store.release(next)).toBe(true);
     expect(files(store.dir)).toEqual([]);
+  });
+
+  it("says who still holds it when the time is up", async () => {
+    const store = new LeaseStore(tempDir());
+    await store.acquire({ name: "app:excel", description: "./export.sh", cwd: join(homedir(), "shop") }, now);
+    await expect(store.acquire(request("app:excel"), now)).rejects.toThrow("app:excel is still held by the command line in ~/shop (./export.sh)");
   });
 
   it("stops waiting when the signal aborts", async () => {

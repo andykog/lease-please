@@ -33,6 +33,8 @@ What happens next depends on who takes a lease on the port:
 
 The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
 
+One command can start servers on several ports. If another of these ports has a lease, its server keeps running, with what it needs. If that is the same process, neither is stopped, and the agent is told why.
+
 Some servers of agents are not recognized. They are treated like yours: the agent is told what uses the port, and to ask you.
 
 - A server that started before the lease, or that didn't listen yet when the lease ended.

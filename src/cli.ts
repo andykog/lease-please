@@ -6,11 +6,11 @@ import { once } from "node:events";
 import { constants } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { defaultDir, LeaseStore, normalizeName, processStart } from "./leases.ts";
+import { defaultDir, LeaseStore, normalizeName, shortPath } from "./leases.ts";
 import type { Lease } from "./leases.ts";
 import { endLease, stopLeftover } from "./leftovers.ts";
-import { checkPortIsFree, stopServer } from "./process.ts";
-import { LeaseSession, shortPath } from "./session.ts";
+import { checkPortIsFree, processStart, stopServer } from "./process/index.ts";
+import { LeaseSession } from "./session.ts";
 
 const HELP = `Usage: lease-please [options] command [arguments]
        lease-please --list
@@ -74,8 +74,9 @@ async function main(args: string[]): Promise<number> {
     const other = await store.findPortHolder(lease);
     if (other) throw new Error(`Port ${lease.port} belongs to the lease ${describe(other)}. To wait for it, use --name ${other.name}.`);
     if (lease.port !== undefined) {
-      const leftover = await stopLeftover(lease.port, store.dir);
-      if (leftover) say(`stopped a server that an agent left on port ${lease.port}:\n${leftover.server}`);
+      const leftover = await stopLeftover(lease.port, store);
+      if (leftover?.server) say(`stopped a server that an agent left on port ${lease.port}:\n${leftover.server}`);
+      if (leftover?.problem) say(`something uses port ${lease.port}. ${leftover.problem}`);
       await checkPortIsFree(lease.port);
     }
     // In the foreground of the terminal, so that keys and Ctrl+C reach the command as usual.

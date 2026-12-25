@@ -7,7 +7,7 @@ import { Client as ClientV1 } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport as StdioV1 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
-import { isListening } from "../src/process.ts";
+import { isListening } from "../src/process/index.ts";
 import { MAX_WAIT_MINUTES } from "../src/tools.ts";
 import { freePort, runInShell, serverCommand, tempDir, until } from "./helpers.ts";
 

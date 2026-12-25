@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { expect, it } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
-import { isListening } from "../src/process.ts";
+import { isListening } from "../src/process/index.ts";
 import { freePort, listen, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
 const request = (name: string) => ({ name, description: "checks the page", session: "s", cwd: "/work/shop" });

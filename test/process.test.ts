@@ -1,7 +1,5 @@
 import { expect, it } from "vitest";
-import { processStart } from "../src/leases.ts";
-import type { Lease } from "../src/leases.ts";
-import { checkPortIsFree, isListening, stopProcesses, stopServer } from "../src/process.ts";
+import { checkPortIsFree, isListening, listProcesses, processStart, stopProcesses, stopServer } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, until } from "./helpers.ts";
 
 it("finds a server that listens on IPv6 only", async () => {
@@ -30,10 +28,20 @@ it("stops a process group, also when its shell is gone and it ignores SIGTERM", 
   await stopProcesses([-group], 200); // nothing left: no error
 });
 
+it("doesn't wait for a process that has ended but that its parent doesn't clean up", async () => {
+  const parent = runInShell("sleep 60 & exec sleep 61");
+  let child: number | undefined;
+  await until(async () => (child = (await listProcesses()).find((row) => row.parent === parent)?.pid) !== undefined);
+  const start = Date.now();
+  await stopProcesses([child!]);
+  expect(Date.now() - start).toBeLessThan(3_000); // it would wait 5 seconds before SIGKILL
+  expect(isGone(child!)).toBe(false); // still in the list of processes
+});
+
 it("never stops a process that got the same pid later", async () => {
   const pid = runInShell("sleep 60");
   const start = processStart(pid)!;
-  const lease = (processStart?: string) => ({ server: { command: "sleep 60", pid, processStart } }) as Lease;
+  const lease = (processStart?: string) => ({ server: { pid, processStart } });
   await stopServer(lease("Thu Jan 1 00:00:00 1970"));
   await stopServer(lease(undefined));
   expect(processStart(pid)).toBe(start);

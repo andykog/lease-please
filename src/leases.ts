@@ -6,18 +6,13 @@
  * This file knows nothing about pi.
  */
 
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-
-/** A process. The start time tells it from a later process that got the same pid. */
-export interface ProcessId {
-  pid: number;
-  processStart: string;
-}
+import { isAlive, processStart } from "./process/index.ts";
+import type { ProcessId } from "./process/index.ts";
 
 /** The command that runs on a lease from the command line. */
 export interface Server {
@@ -57,6 +52,9 @@ export interface WaitOptions {
 /** Every session must use the same folder. Not in ~/.cache, because cleaners may delete live leases there. */
 export const defaultDir = () => process.env.LEASE_PLEASE_DIR || join(homedir(), ".local", "state", "lease-please");
 
+/** A path as people write it, with `~` for the home folder. */
+export const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
+
 /** The same resource must get the same file, also on file systems that ignore case. */
 export function normalizeName(input: string): string {
   const name = input.trim().toLowerCase();
@@ -72,45 +70,6 @@ export function portOf(name: string, port?: number): number | undefined {
   if (!(named > 0 && named < 65_536)) return port;
   if (port !== undefined && port !== named) throw new Error(`${name} can't be the name for port ${port}.`);
   return named;
-}
-
-/** When the process started, as text to compare. Undefined if there is no such process. */
-export function processStart(pid: number): string | undefined {
-  if (process.platform === "linux") {
-    // `ps` computes the date from the uptime, so it can differ by a second between calls.
-    let stat: string;
-    try {
-      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    } catch {
-      return undefined;
-    }
-    // The second field is the program name and can contain spaces and brackets: skip past it.
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (fields[0] === "Z") return undefined;
-    return `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()} ${fields[19]}`;
-  }
-  try {
-    const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
-    const line = execFileSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", env, stdio: ["ignore", "pipe", "ignore"] });
-    const [state = "Z", ...start] = line.trim().split(/\s+/);
-    return state.startsWith("Z") ? undefined : start.join(" ");
-  } catch (error) {
-    if ((error as { status?: number | null }).status === 1) return undefined; // no such process
-    throw error;
-  }
-}
-
-export function isAlive({ pid, processStart: start }: ProcessId): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-  }
-  try {
-    return processStart(pid) === start;
-  } catch {
-    return true; // `ps` could not run: never take a lease away on a guess
-  }
 }
 
 let self: ProcessId | undefined;
@@ -150,7 +109,8 @@ export class LeaseStore {
       if (!keeps && (await this.#stopAndRemove(holder))) continue;
       if (Date.now() >= deadline) {
         const minutes = Math.round(timeoutMs / 60_000);
-        throw new Error(`${name} is still held by a session in ${holder.cwd} (${holder.description}). Waited ${minutes} min.`);
+        const by = holder.session ? "a session" : "the command line";
+        throw new Error(`${name} is still held by ${by} in ${shortPath(holder.cwd)} (${holder.description}). Waited ${minutes} min.`);
       }
       if (keeps && holder.id !== lastHolder) {
         lastHolder = holder.id;

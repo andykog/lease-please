@@ -1,10 +1,10 @@
 /** The leases of one agent session, and what its agent is told about them. This file knows nothing about any agent. */
 
-import { homedir } from "node:os";
-import { defaultDir, LeaseStore, normalizeName } from "./leases.ts";
+import { defaultDir, LeaseStore, normalizeName, shortPath } from "./leases.ts";
 import type { Lease } from "./leases.ts";
 import { endLease, stopLeftover } from "./leftovers.ts";
-import { describeListeners } from "./process.ts";
+import type { LeftoverReport } from "./leftovers.ts";
+import { describeListeners } from "./process/index.ts";
 
 export interface AcquireParams {
   name: string;
@@ -24,9 +24,6 @@ export interface CallContext {
   /** Tells the agent when the lease ends by itself, if that is not the end of its turn. */
   ending?: string;
 }
-
-/** A path as people write it, with `~` for the home folder. */
-export const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 
 /** One line about a lease. */
 function describeLease(lease: Lease, ours = false): string {
@@ -177,7 +174,7 @@ export class LeaseSession {
 
   async #acquire(name: string, params: AcquireParams, { session, cwd, signal, say, ending }: CallContext): Promise<string> {
     let lease = this.#held.get(name);
-    let leftover: Awaited<ReturnType<typeof stopLeftover>>;
+    let leftover: LeftoverReport | undefined;
     if (lease) {
       if (params.port !== undefined && params.port !== lease.port) {
         throw new Error(`You already hold ${name}, ${lease.port ? `for port ${lease.port}` : "without a port"}. To change the port, release it first.`);
@@ -215,7 +212,7 @@ export class LeaseSession {
       try {
         const other = await this.#store.findPortHolder(lease);
         if (other) throw new Error(`Port ${lease.port} belongs to another lease, so ${name} was released:\n${describeLease(other, this.#isOurs(other))}\nTo use the port, acquire ${other.name}.`);
-        if (lease.port !== undefined) leftover = await stopLeftover(lease.port, this.#store.dir, session);
+        if (lease.port !== undefined) leftover = await stopLeftover(lease.port, this.#store, session);
       } catch (error) {
         await this.#release(lease);
         throw error;
@@ -224,13 +221,13 @@ export class LeaseSession {
 
     const { port } = lease;
     const lines = [`You hold ${name}.`];
-    if (leftover?.ours) {
+    if (leftover?.ours && leftover.server) {
       lines.push(`A server that this session started earlier still uses port ${port}:\n${leftover.server}\nUse it, or stop it yourself.`);
     } else if (port) {
-      if (leftover) lines.push(`Stopped a server that another session left on port ${port}:\n${leftover.server}`);
+      if (leftover?.server) lines.push(`Stopped a server that another session left on port ${port}:\n${leftover.server}`);
       const listeners = await describeListeners(port);
       lines.push(listeners
-        ? `But something uses port ${port} without a lease:\n${listeners}\nIf you didn't start it, ask the user before you stop it.`
+        ? `But something uses port ${port} without a lease:\n${listeners}\n${leftover?.problem ? `${leftover.problem}\n` : ""}If you didn't start it, ask the user before you stop it.`
         : "If you leave a server running on it for the user, it stays up until another session needs the port.");
     }
     lines.push(releaseAdvice(ending));

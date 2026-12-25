@@ -1,16 +1,20 @@
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
 import { endLease, stopLeftover } from "../src/leftovers.ts";
-import { isListening } from "../src/process.ts";
+import { findListeners, isListening } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, startCli, startWorker, tempDir, until } from "./helpers.ts";
 
+vi.mock("../src/process/index.ts", { spy: true }); // everything works as usual, until a test says otherwise
+
 let dir: string;
+let store: LeaseStore;
 let port: number;
 beforeEach(async () => {
   dir = tempDir();
+  store = new LeaseStore(dir, endLease);
   port = await freePort();
 });
 
@@ -34,7 +38,7 @@ it.each([
   await serve({ [variable]: id });
   await endLease(lease(session), dir);
   expect(await isListening(port)).toBe(true); // the user can look at it
-  expect(await stopLeftover(port, dir, "b")).toEqual({ server: expect.stringContaining("- pid "), ours: false });
+  expect(await stopLeftover(port, store, "b")).toEqual({ server: expect.stringContaining("- pid "), ours: false });
   expect(await isListening(port)).toBe(false);
   expect(readdirSync(dir)).toEqual([]);
 });
@@ -49,14 +53,14 @@ it.each<[string, Record<string, string>, () => Lease]>([
   await serve(env);
   await endLease(ended(), dir);
   expect(readdirSync(dir)).toEqual([]);
-  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await stopLeftover(port, store, "b")).toBeUndefined();
   expect(await isListening(port)).toBe(true);
 });
 
 it("leaves a server alone that started after the lease", async () => {
   await endLease(lease("a"), dir);
   await serve({ PI_SESSION_ID: "a" });
-  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await stopLeftover(port, store, "b")).toBeUndefined();
   expect(await isListening(port)).toBe(true);
 });
 
@@ -66,7 +70,7 @@ it("leaves another server alone that got the port after the leftover ended", asy
   process.kill(-group, "SIGKILL");
   await until(async () => !(await isListening(port)));
   await serve({ PI_SESSION_ID: "a" });
-  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await stopLeftover(port, store, "b")).toBeUndefined();
   expect(await isListening(port)).toBe(true);
   expect(readdirSync(dir)).toEqual([]);
 });
@@ -74,10 +78,10 @@ it("leaves another server alone that got the port after the leftover ended", asy
 it("keeps a server for the session that left it, also over several turns", async () => {
   await serve({ PI_SESSION_ID: "a" });
   await endLease(lease("a"), dir);
-  expect(await stopLeftover(port, dir, "a")).toMatchObject({ ours: true });
+  expect(await stopLeftover(port, store, "a")).toMatchObject({ ours: true });
   await endLease(lease("a", Date.now() + 5_000), dir); // it is older than this lease
   expect(await isListening(port)).toBe(true);
-  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
   expect(await isListening(port)).toBe(false);
 });
 
@@ -100,7 +104,7 @@ it("stops a watcher too, also when it started the server again after the lease",
   const first = await pid();
   process.kill(first, "SIGKILL");
   await until(async () => ![0, first].includes(await pid()));
-  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
   await until(() => isGone(-group));
   expect(await isListening(port)).toBe(false);
 });
@@ -109,10 +113,37 @@ it("stops only the server when its process group is older than the lease", async
   const group = runInShell(`sleep 60 & sleep 4; ${serverCommand(port)} & wait`, { PI_SESSION_ID: "a" });
   await until(() => isListening(port));
   await endLease(lease("a", Date.now() - 1_000), dir);
-  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
   expect(await isListening(port)).toBe(false);
   expect(isGone(-group)).toBe(false);
 }, 15_000);
+
+it("keeps a server on another port that has a lease, although one command started both", async () => {
+  const other = await freePort();
+  const held = await store.acquire({ name: "api", port: other, description: "", session: "a", cwd: "/" }, { timeoutMs: 0 });
+  await serve({ PI_SESSION_ID: "a" }, `${serverCommand(other)} & ${serverCommand(port)}`);
+  await until(() => isListening(other));
+  await endLease(lease("a"), dir);
+  expect(await stopLeftover(port, store, "b")).toEqual({ server: expect.stringContaining("- pid "), ours: false });
+  expect(await isListening(port)).toBe(false);
+  expect(await isListening(other)).toBe(true);
+
+  await endLease(held, dir);
+  store.release(held);
+  expect(await stopLeftover(other, store, "b")).toMatchObject({ ours: false });
+  expect(await isListening(other)).toBe(false);
+});
+
+it.each(["when the lease ends", "when another session needs the port"])("says so when the system doesn't tell who uses the port %s", async (when) => {
+  const fail = () => vi.mocked(findListeners).mockRejectedValueOnce(new Error("lsof failed: it took too long"));
+  await serve({ PI_SESSION_ID: "a" });
+  if (when === "when the lease ends") fail();
+  await endLease(lease("a"), dir);
+  if (when !== "when the lease ends") fail();
+  expect(await stopLeftover(port, store, "b")).toEqual({ problem: "Can't tell if an agent left it there: lsof failed: it took too long.", ours: false });
+  expect(await isListening(port)).toBe(true);
+  expect(readdirSync(dir)).toEqual([]);
+});
 
 it("finds the server of a session that was killed", async () => {
   const holder = startWorker("hold", dir, `port:${port}`);
@@ -120,7 +151,7 @@ it("finds the server of a session that was killed", async () => {
   await serve({ PI_SESSION_ID: `worker-${holder.child.pid}` });
   await holder.kill();
   await new LeaseStore(dir, endLease).acquire({ name: `port:${port}`, description: "", session: "b", cwd: "/" }, { timeoutMs: 0 });
-  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
   expect(await isListening(port)).toBe(false);
 });
 
@@ -135,6 +166,6 @@ it("makes way for a command of the user", async () => {
 it("ignores a damaged record", async () => {
   const other = await listen();
   writeFileSync(join(dir, `port-${other.port}.leftover`), "{");
-  expect(await stopLeftover(other.port, dir, "b")).toBeUndefined();
+  expect(await stopLeftover(other.port, store, "b")).toBeUndefined();
   expect(await isListening(other.port)).toBe(true);
 });

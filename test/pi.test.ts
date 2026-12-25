@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import leasePlease from "../src/pi.ts";
 import { LeaseStore } from "../src/leases.ts";
-import { isListening } from "../src/process.ts";
+import { isListening } from "../src/process/index.ts";
 import { freePort, listen, runInShell, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
 let dir: string;
@@ -240,6 +240,21 @@ describe("a server that an agent started in its shell", () => {
     expect(reply).toContain(`Stopped a server that another session left on port ${port}:\n- pid `);
     expect(reply).not.toContain("without a lease");
     expect(await isListening(port)).toBe(false);
+  });
+
+  it("stays up when it also serves a port that is still leased, and the agent is told why", async () => {
+    const [a, b, port, other] = [session("a"), session("b"), await freePort(), await freePort()];
+    await a.acquire("web", { port });
+    await a.acquire("api", { port: other });
+    runInShell(`${serverCommand(port, `require("net").createServer().listen(${other})`)} &`, { PI_SESSION_ID: "a" });
+    await until(async () => (await isListening(port)) && (await isListening(other)));
+    await a.release("web");
+    await b.list();
+    const reply = await b.acquire("web", { port });
+    expect(reply).toContain(`But something uses port ${port} without a lease:\n- pid `);
+    expect(reply).toContain("it is also needed for another port that has a lease. So it was not stopped.\nIf you didn't start it, ask the user");
+    expect(reply).not.toContain("Stopped a server");
+    expect(await isListening(other)).toBe(true);
   });
 
   it("is offered to its own session in the next turn", async () => {

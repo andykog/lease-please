@@ -10,15 +10,13 @@ It works in [Pi](https://pi.dev), [Claude Code](https://code.claude.com), [Codex
 
 ## Install
 
-macOS and Linux. Claude Code and Codex also need Node.js 22.19 or later on the `PATH`.
-
 **Pi**
 
 ```
 pi install npm:lease-please
 ```
 
-**Claude Code** (2.1.335 or later)
+**Claude Code**
 
 ```
 claude plugin marketplace add andykog/lease-please
@@ -32,7 +30,7 @@ codex plugin marketplace add andykog/lease-please
 codex plugin add lease-please@andykog
 ```
 
-Then start Codex and trust the hooks of lease-please when it asks, or in `/hooks`. They release the leases when a turn ends. Codex asks again after each update.
+Recommended: trust the hooks of lease-please when Codex asks, or in `/hooks`. They release the leases when a turn ends, so you don't rely on agents to do it.
 
 **OpenCode 2**
 
