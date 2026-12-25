@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
 import { endLease, stopLeftover } from "../src/leftovers.ts";
-import { findListeners, isListening } from "../src/process/index.ts";
+import { findListeners, isListening, listProcesses } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, startCli, startWorker, tempDir, until } from "./helpers.ts";
 
 vi.mock("../src/process/index.ts", { spy: true }); // everything works as usual, until a test says otherwise
@@ -89,7 +89,7 @@ it("forgets a server that its session stopped itself", async () => {
   const group = await serve({ PI_SESSION_ID: "a" });
   await endLease(lease("a"), dir);
   process.kill(-group, "SIGKILL");
-  await until(async () => !(await isListening(port)));
+  await until(async () => !(await listProcesses()).some((row) => row.group === group)); // Linux frees the port a moment earlier
   await endLease(lease("a"), dir);
   expect(readdirSync(dir)).toEqual([]);
 });
