@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { expect, it } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import { isListening } from "../src/process.ts";
@@ -44,10 +45,10 @@ it("lists the leases of agents and of the command line", async () => {
 
 it("waits until the lease is free", async () => {
   const store = new LeaseStore(tempDir());
-  const lease = await store.acquire(request("app:excel"), now);
+  const lease = await store.acquire({ ...request("app:excel"), cwd: `${homedir()}/shop` }, now);
   const cli = startCli(store.dir, ["--name", "app:excel", "echo", "done"]);
   await until(() => cli.errors() !== "");
-  expect(cli.errors()).toBe("lease-please: waiting for app:excel (checks the page, in /work/shop)\n");
+  expect(cli.errors()).toBe("lease-please: waiting for app:excel (checks the page, in ~/shop)\n");
   store.release(lease);
   expect(await cli.done).toBe("done\n");
 });

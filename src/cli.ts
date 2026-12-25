@@ -10,7 +10,7 @@ import { defaultDir, LeaseStore, normalizeName, processStart } from "./leases.ts
 import type { Lease } from "./leases.ts";
 import { endLease, stopLeftover } from "./leftovers.ts";
 import { checkPortIsFree, stopServer } from "./process.ts";
-import { LeaseSession } from "./session.ts";
+import { LeaseSession, shortPath } from "./session.ts";
 
 const HELP = `Usage: lease-please [options] command [arguments]
        lease-please --list
@@ -54,7 +54,7 @@ function parse(args: string[]) {
   return { command, rest, port, name: normalizeName(name), description: values.description, yields: values.yield };
 }
 
-const describe = (lease: Lease) => `${lease.name} (${lease.description}, in ${lease.cwd})`;
+const describe = (lease: Lease) => `${lease.name} (${lease.description}, in ${shortPath(lease.cwd)})`;
 
 async function main(args: string[]): Promise<number> {
   const parsed = parse(args);

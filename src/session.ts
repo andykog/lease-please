@@ -25,7 +25,8 @@ export interface CallContext {
   ending?: string;
 }
 
-const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
+/** A path as people write it, with `~` for the home folder. */
+export const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 
 /** One line about a lease. */
 function describeLease(lease: Lease, ours = false): string {
