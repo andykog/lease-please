@@ -6,7 +6,46 @@
 
 Several agent sessions on one machine get in each other's way when they need the same thing: port 3000, a desktop app, a signed-in browser profile, the screen. With lease-please, an agent takes a lease before it uses such a thing. Others wait until it is free. The lease ends by itself when the agent stops working.
 
+It is an agreement, not a lock: nothing blocks an agent or a person that uses a thing without a lease.
+
 It works in [Pi](https://pi.dev), [Claude Code](https://code.claude.com), [Codex](https://learn.chatgpt.com/docs) and [OpenCode 2](https://opencode.ai), and they all share the same leases. There is nothing to configure.
+
+## Example
+
+An agent in `~/proj/shop` needs its dev server, so it takes a lease on the port:
+
+```ts
+lease_acquire({
+  name: "port:3000",
+  description: "dev server for the checkout page",
+})
+```
+
+Then it starts the server in its shell, as usual.
+
+Six minutes later, an agent in another project needs port 3000 too. It asks for the same lease, and waits:
+
+```text
+Waiting. Another session holds it:
+- port:3000: dev server for the checkout page (session in ~/proj/shop, held for 6 min)
+```
+
+When the first agent is done, the second one gets the port.
+
+## Your own dev server
+
+When an agent needs the port of your own dev server, the server can make room by itself. Start it like this:
+
+```
+npm install -g lease-please
+lease-please --yield --port 3000 npm run dev
+```
+
+When an agent takes the port, your server stops, and the command prints who took it. Without `--yield`, agents wait until you stop the server. If an agent already holds the port, the command waits for it.
+
+`lease-please --list` shows all leases on this machine and who holds them. In Pi, `/leases` does the same.
+
+The command also works for things other than ports, such as `lease-please --name app:excel ./export.sh`. See `lease-please --help` for the rest.
 
 ## Install
 
@@ -38,30 +77,6 @@ Recommended: trust the hooks of lease-please when Codex asks, or in `/hooks`. Th
 opencode plugin add lease-please
 ```
 
-## Example
-
-An agent in `~/proj/shop` needs its dev server:
-
-```ts
-lease_acquire({
-  name: "port:3000",
-  description: "dev server for the checkout page",
-})
-```
-
-Then it starts the server in its shell, as usual.
-
-Six minutes later, an agent in another project asks for `web-server`:
-
-```text
-Nothing taken yet. Other sessions hold:
-- port:3000: dev server for the checkout page (session in ~/proj/shop, held for 6 min)
-If yours is one of these, acquire it by that name to wait for it.
-If it is something else, repeat this call.
-```
-
-It sees that it needs the same port, so it acquires `port:3000` and waits. When the first agent is done, the second one gets the lease. If the first agent left its server running, lease-please [stops it](#servers-that-agents-leave-running).
-
 ## What agents can do
 
 | Tool | What it does |
@@ -76,34 +91,13 @@ To free a lease yourself, press Esc in the session that holds it.
 
 ## Servers that agents leave running
 
-An agent can leave its dev server running when its turn ends, on purpose or not. You can still look at it. When another session takes the lease on that port, lease-please stops the server first, and tells the agent which one it was.
+If an agent leaves its dev server running when its turn ends, you can still look at it. lease-please stops it when another session takes the lease on that port.
 
-It stops a server only if all of this is true:
-
-- The session that started it had the lease on that port.
-- The server started during that lease.
-- The server has the id of that session in its environment. Agents set it for every command in their shell.
-
-Anything else on the port, such as **a server that you started yourself**, keeps running. The agent is told what it is and to ask you before it stops it. More in [how it works](https://github.com/andykog/lease-please/blob/main/docs/how-it-works.md#servers-that-agents-leave-running).
-
-## Command line
-
-Start your own dev server without blocking your agents:
-
-```
-npm install -g lease-please
-lease-please --yield --port 3000 npm run dev
-```
-
-- `--yield`: when an agent needs the port, your server stops, and the command prints who took the port and exits. Without `--yield`, agents wait until you stop the server.
-- `--list`: shows all leases on this machine and who holds them. In Pi, `/leases` does the same.
-
-If an agent already holds the port, the command waits for it. For things other than ports, use `--name`, such as `lease-please --name app:excel ./export.sh`. See `lease-please --help` for the rest.
+**A server that you started yourself** keeps running, unless you used `--yield`. If it runs without a lease, an agent that needs its port is told to ask you first. See [how it tells them apart](https://github.com/andykog/lease-please/blob/main/docs/how-it-works.md#servers-that-agents-leave-running).
 
 ## Good to know
 
-- Leases work only if everyone asks. Nothing blocks an agent or a person that uses a thing without a lease.
-- They work for one user on one machine.
+Leases work for one user on one machine.
 
 More in [how it works](https://github.com/andykog/lease-please/blob/main/docs/how-it-works.md): names, ports, all limits, notes for each agent, and the format of the lease files.
 

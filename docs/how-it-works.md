@@ -28,7 +28,7 @@ When a session's lease on a port ends, lease-please looks at what listens on tha
 
 What happens next depends on who takes a lease on the port:
 
-- **Another session, or you with the [command line](../README.md#command-line)**: the server gets SIGTERM, and SIGKILL after 5 seconds.
+- **Another session, or you with the [command line](../README.md#your-own-dev-server)**: the server gets SIGTERM, and SIGKILL after 5 seconds.
 - **The same session**: the server stays, and the agent is told to use it or stop it.
 
 The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
