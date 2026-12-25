@@ -128,7 +128,7 @@ Also good to know:
 
 ## Lease files
 
-Other programs can read the leases, for example to show them or to check a port before they use it. Each live lease is one JSON file in `~/.cache/lease-please` (or `LEASE_PLEASE_DIR`), named after the lease: `port%3A3000.json`, encoded with `encodeURIComponent`.
+Other programs can read the leases, for example to show them or to check a port before they use it. Each live lease is one JSON file in `~/.local/state/lease-please`, named after the lease: `port%3A3000.json`, encoded with `encodeURIComponent`.
 
 ```json
 {

@@ -53,7 +53,8 @@ export interface WaitOptions {
   pollMs?: number;
 }
 
-export const defaultDir = () => process.env.LEASE_PLEASE_DIR || join(homedir(), ".cache", "lease-please");
+/** Every session must use the same folder. Not in ~/.cache, because cleaners may delete live leases there. */
+export const defaultDir = () => process.env.LEASE_PLEASE_DIR || join(homedir(), ".local", "state", "lease-please");
 
 /** The same resource must get the same file, also on file systems that ignore case. */
 export function normalizeName(input: string): string {
