@@ -21,7 +21,6 @@ export interface ProcessId {
 
 export interface Server {
   command: string;
-  port?: number;
   /** The process that runs the command. If it leads a process group, the group belongs to the server too. */
   pid: number;
   /** Missing if the shell was gone before its start time could be read. */
@@ -36,6 +35,8 @@ export interface Lease extends ProcessId {
   /** The agent session that holds it. Missing if it was taken on the command line. */
   session?: string;
   cwd: string;
+  /** The TCP port that the lease covers, whatever its name. */
+  port?: number;
   /** When the lease was taken, in ms since the epoch. */
   since: number;
   /** Whoever wants the name or the port stops the server and takes it, although the holder is alive. */
@@ -43,7 +44,7 @@ export interface Lease extends ProcessId {
   server?: Server;
 }
 
-export type LeaseRequest = Pick<Lease, "name" | "description" | "session" | "cwd" | "yields">;
+export type LeaseRequest = Pick<Lease, "name" | "description" | "session" | "cwd" | "port" | "yields">;
 
 export interface WaitOptions {
   timeoutMs: number;
@@ -63,6 +64,14 @@ export function normalizeName(input: string): string {
     throw new Error(`Invalid name ${JSON.stringify(input)}: use 1 to 80 letters, digits, spaces and . : @ / + - _`);
   }
   return name;
+}
+
+/** The port that a lease covers. The name `port:3000` says it too, so agents don't have to repeat it. */
+export function portOf(name: string, port?: number): number | undefined {
+  const named = Number(/^port:(\d+)$/.exec(name)?.[1]);
+  if (!(named > 0 && named < 65_536)) return port;
+  if (port !== undefined && port !== named) throw new Error(`${name} can't be the name for port ${port}.`);
+  return named;
 }
 
 /** When the process started, as text to compare. Undefined if there is no such process. */
@@ -126,12 +135,13 @@ export class LeaseStore {
 
   /** Takes a lease. Waits while another session holds it. */
   async acquire(request: LeaseRequest, { timeoutMs, signal, onWait, pollMs = 1_000 }: WaitOptions): Promise<Lease> {
+    const port = portOf(request.name, request.port);
     const deadline = Date.now() + timeoutMs;
     let lastHolder: string | undefined;
     for (;;) {
       signal?.throwIfAborted();
       const { name } = request;
-      const lease: Lease = { id: randomUUID(), ...request, since: Date.now(), ...thisProcess() };
+      const lease: Lease = { id: randomUUID(), ...request, ...(port && { port }), since: Date.now(), ...thisProcess() };
       if (this.#create(this.#leasePath(name), lease)) return lease;
 
       const holder = this.read(name);
@@ -160,10 +170,14 @@ export class LeaseStore {
     return live.sort((a, b) => a.since - b.since);
   }
 
-  /** Finds another lease with a server on this port. If that lease yields, stops the server and removes it instead. */
-  async findPortHolder(port: number, own: Lease): Promise<Lease | undefined> {
+  /**
+   * Finds another lease for the port of this one. If that lease yields, stops its server and removes it instead.
+   * Call it right after `acquire`: of two sessions that take the same port at once, the second always finds the first.
+   */
+  async findPortHolder(own: Lease): Promise<Lease | undefined> {
+    if (own.port === undefined) return undefined;
     for (const other of await this.list()) {
-      if (other.id === own.id || other.server?.port !== port) continue;
+      if (other.id === own.id || other.port !== own.port) continue;
       if (!other.yields) return other;
       while (!(await this.#stopAndRemove(other)) && this.#exists(other)) await sleep(50); // someone else is at it
     }

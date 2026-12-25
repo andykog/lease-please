@@ -84,8 +84,8 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
   const hooksRun = cwd !== undefined && (thread !== undefined || caller !== undefined);
 
   // Codex runs the server in the folder of the plugin, so only the hook knows where the agent works.
-  if (thread && !hooksRun && args.command) {
-    throw new Error("`command` needs the hooks of lease-please, and they don't run. Ask the user to trust them in /hooks. You can take the lease without `command`.");
+  if (thread && !hooksRun && name === "lease_exec") {
+    throw new Error("lease_exec needs the hooks of lease-please, and they don't run. Ask the user to trust them in /hooks. Until then, run the command in your own shell, and stop it before you release the lease.");
   }
   const fix = thread ? "Ask the user to trust them in /hooks" : "Tell the user";
 
@@ -107,8 +107,9 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
 }
 
 const annotations: Record<ToolName, object> = {
-  // `command` runs any shell command, outside the checks and the sandbox that the agent has for its shell.
-  lease_acquire: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  lease_acquire: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  // Runs any shell command, outside the checks and the sandbox that the agent has for its shell.
+  lease_exec: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   lease_release: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   lease_list: { readOnlyHint: true, openWorldHint: false },
 };

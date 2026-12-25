@@ -29,10 +29,10 @@ it("starts a server in the folder, waits for its port and stops it", async () =>
   const [port, cwd] = [await freePort(), tempDir()];
   const lease = await start({ command: serverCommand(port), port, cwd });
   expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(cwd);
-  expect(await isRunning(lease.server)).toBe(true);
+  expect(await isRunning(lease.server, port)).toBe(true);
   await stopServer(lease);
   expect(await isListening(port)).toBe(false);
-  expect(await isRunning(lease.server)).toBe(false);
+  expect(await isRunning(lease.server, port)).toBe(false);
   await stopServer(lease); // nothing left: no error
 });
 

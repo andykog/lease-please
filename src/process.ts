@@ -35,7 +35,7 @@ export async function startServer({ command, port, cwd, logPath, signal, onSpawn
     throw new Error(`Can't run \`${command}\` in ${cwd}: ${(error as Error).message}`);
   }
   child.unref();
-  onSpawn({ command, port, pid: child.pid, processStart: processStart(child.pid) });
+  onSpawn({ command, pid: child.pid, processStart: processStart(child.pid) });
 
   const goal = port === undefined ? "" : ` before port ${port} was ready`;
   const limit = timeoutMs ?? (port === undefined ? 1_000 : 120_000);
@@ -53,13 +53,14 @@ export async function startServer({ command, port, cwd, logPath, signal, onSpawn
   }
 }
 
-export async function isRunning({ pid, processStart: start, port }: Server): Promise<boolean> {
+/** Also false if the server doesn't listen on its port any more. */
+export async function isRunning({ pid, processStart: start }: Server, port?: number): Promise<boolean> {
   return start !== undefined && processStart(pid) === start && (port === undefined || (await isListening(port)));
 }
 
 export async function checkPortIsFree(port: number): Promise<void> {
-  if (!(await isListening(port))) return;
-  throw new Error(`Port ${port} is already in use:\n${await describeListeners(port)}\nlease-please did not start it, so it was not stopped. Use another port, or ask the user.`);
+  const listeners = await findListeners(port);
+  if (listeners) throw new Error(`Port ${port} is already in use:\n${listeners}\nlease-please did not start it, so it was not stopped. Use another port, or ask the user.`);
 }
 
 /** Stops the server of a lease with everything it started: SIGTERM, then SIGKILL. */
@@ -128,8 +129,9 @@ function canConnect(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** One line per process that listens on the port: pid, command and folder, as far as they can be read. */
-async function describeListeners(port: number): Promise<string> {
+/** One line per process that listens on the port: pid, command and folder, as far as they can be read. Undefined if the port is free. */
+export async function findListeners(port: number): Promise<string | undefined> {
+  if (!(await isListening(port))) return undefined;
   const pids = fieldsOf("p", await output("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]));
   const lines = await Promise.all(
     [...new Set(pids)].map(async (pid) => {

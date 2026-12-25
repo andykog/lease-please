@@ -21,6 +21,7 @@ describe("one process", () => {
       description: "port:3000 for me",
       session: "me",
       cwd: "/work/shop",
+      port: 3000, // from the name
       since: expect.any(Number),
       pid: process.pid,
       processStart: processStart(process.pid),

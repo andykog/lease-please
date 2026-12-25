@@ -61,26 +61,24 @@ async function main(args: string[]): Promise<number> {
     console.log(parsed === "help" ? HELP : await new LeaseSession().listAll());
     return 0;
   }
-  const { command, rest, port, name, yields } = parsed;
+  const { command, rest, name, yields } = parsed;
   const line = [command, ...rest].join(" ");
   const store = new LeaseStore(defaultDir(), stopServer);
   const lease = await store.acquire(
-    { name, description: parsed.description ?? line, cwd: process.cwd(), ...(yields && { yields }) },
+    { name, description: parsed.description ?? line, cwd: process.cwd(), port: parsed.port, ...(yields && { yields }) },
     { timeoutMs: Infinity, onWait: (holder) => say(`waiting for ${describe(holder)}`) },
   );
 
   try {
-    if (port !== undefined) {
-      const other = await store.findPortHolder(port, lease);
-      if (other) throw new Error(`Port ${port} belongs to the lease ${describe(other)}. To wait for it, use --name ${other.name}.`);
-      await checkPortIsFree(port);
-    }
+    const other = await store.findPortHolder(lease);
+    if (other) throw new Error(`Port ${lease.port} belongs to the lease ${describe(other)}. To wait for it, use --name ${other.name}.`);
+    if (lease.port !== undefined) await checkPortIsFree(lease.port);
     // In the foreground of the terminal, so that keys and Ctrl+C reach the command as usual.
     const child = spawn(command, rest, { stdio: "inherit" });
     const ended = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
     ended.catch(() => {}); // handled below
     if (child.pid !== undefined) {
-      lease.server = { command: line, port, pid: child.pid, processStart: processStart(child.pid) };
+      lease.server = { command: line, pid: child.pid, processStart: processStart(child.pid) };
       process.on("SIGINT", () => {}); // the terminal sends Ctrl+C to the command too: wait until it ends
       for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopServer(lease));
       try {
@@ -105,8 +103,7 @@ async function main(args: string[]): Promise<number> {
 /** Who took our name or port. The new lease appears a moment after our command was stopped. */
 async function findSuccessor(store: LeaseStore, lease: Lease): Promise<Lease | undefined> {
   for (let i = 0; i < 20; i++) {
-    const port = lease.server?.port;
-    const next = (await store.list()).find(({ id, name, server }) => id !== lease.id && (name === lease.name || (port !== undefined && server?.port === port)));
+    const next = (await store.list()).find(({ id, name, port }) => id !== lease.id && (name === lease.name || (port !== undefined && port === lease.port)));
     if (next) return next;
     await sleep(100);
   }

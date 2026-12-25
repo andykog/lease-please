@@ -41,6 +41,7 @@ function session(cwd = tempDir()) {
     state,
     end,
     acquire: (name: string, more: object = {}, signal?: AbortSignal) => call("lease_acquire", { name, description: `${name} for a test`, ...more }, signal),
+    exec: (lease: string, command: string, signal?: AbortSignal) => call("lease_exec", { lease, command }, signal),
     release: (name?: string) => call("lease_release", { name }),
     list: () => call("lease_list", {}),
     leases: () => leasesCommand.handler("", ctx),
@@ -58,7 +59,7 @@ it("package.json points pi at a file that exports an extension", async () => {
 describe("take and give back", () => {
   it("takes a free name at once when nobody holds anything, and shows it", async () => {
     const a = session();
-    expect(await a.acquire("App:Excel")).toMatch(/^You hold app:excel\./);
+    expect(await a.acquire("App:Excel")).toBe("You hold app:excel.\nCall lease_release as soon as you are done. When your turn ends or the user stops it, the lease ends too.");
     expect(a.state.status).toBe("leases: app:excel");
     expect(await a.list()).toBe("- app:excel: App:Excel for a test (this session, held for less than 1 min)");
     await a.leases();
@@ -146,12 +147,51 @@ describe("other sessions", () => {
   });
 });
 
+describe("ports", () => {
+  it("belong to one lease, whatever its name", async () => {
+    const [a, b, port] = [session(), session(), await freePort()];
+    await a.acquire(`port:${port}`);
+    expect(await b.acquire("web", { port })).toContain("Nothing taken yet");
+    await expect(b.acquire("web", { port })).rejects.toThrow(`To use the port, acquire port:${port}.`);
+    expect(await heldNames()).toEqual([`port:${port}`]);
+    expect(b.state.status).toBeUndefined();
+
+    await a.end();
+    expect(await b.acquire("web", { port })).toContain("You hold web.\nTo start a server on it, use the tool lease_exec if you have it");
+    expect(await a.list()).toContain(`held for less than 1 min, port ${port})`);
+    await expect(a.acquire(`port:${port}`)).rejects.toThrow("To use the port, acquire web.");
+  });
+
+  it("never go to two sessions that ask at the same moment", async () => {
+    const [a, b, port] = [session(), session(), await freePort()];
+    const results = await Promise.allSettled([a.acquire("web", { port }), b.acquire("site", { port })]);
+    const winners = results.filter((result) => result.status === "fulfilled").length;
+    expect(winners).toBeLessThan(2); // both can fail: then each error names the other lease
+    expect(await heldNames()).toHaveLength(winners);
+  });
+
+  it("are leased although something else uses them, and the agent is told", async () => {
+    const [a, { port }] = [session(), await listen()];
+    const reply = await a.acquire(`port:${port}`);
+    expect(reply).toContain(`You hold port:${port}.\nBut something uses port ${port} without a lease:\n- pid ${process.pid}: `);
+  });
+
+  it("can't change while the lease is held, or differ from the name", async () => {
+    const a = session();
+    await a.acquire("web", { port: 3000 });
+    expect(await a.acquire("web", { port: 3000 })).toMatch(/^You hold web/);
+    await expect(a.acquire("web", { port: 4000 })).rejects.toThrow("You already hold web, for port 3000.");
+    expect(await heldNames()).toEqual(["web"]);
+    await expect(a.acquire("port:3000", { port: 4000 })).rejects.toThrow("port:3000 can't be the name for port 4000.");
+  });
+});
+
 describe("yielding servers from the command line", () => {
   async function startYielding() {
     const [cwd, port] = [tempDir(), await freePort()];
     const cli = startCli(dir, ["--yield", "--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`], cwd);
     await cli.said("ready");
-    return { cli, cwd, port, server: { command: serverCommand(port), port } };
+    return { cli, cwd, port };
   }
 
   it("are shown to the user but not to agents", async () => {
@@ -163,9 +203,12 @@ describe("yielding servers from the command line", () => {
   });
 
   it.each(["the same name", "another name"])("stop when an agent needs the port under %s", async (which) => {
-    const [a, { cli, port, server }] = [session(), await startYielding()];
+    const [a, { cli, port }] = [session(), await startYielding()];
     const name = which === "another name" ? "web" : `port:${port}`;
-    expect(await a.acquire(name, server)).toMatch(new RegExp(`^You hold ${name}`));
+    const reply = await a.acquire(name, { port });
+    expect(reply).toMatch(new RegExp(`^You hold ${name}`));
+    expect(reply).not.toContain("without a lease"); // the port is free now
+    await a.exec(name, serverCommand(port));
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(a.cwd);
     await expect(cli.done).rejects.toThrow(`stopped, because someone else needs ${name} (${name} for a test, in ${a.cwd})`);
     expect(await heldNames()).toEqual([name]);
@@ -173,12 +216,13 @@ describe("yielding servers from the command line", () => {
   });
 });
 
-describe("servers", () => {
+describe("commands on a lease", () => {
   const pidOf = (name: string) => new LeaseStore(dir).read(name)!.server!.pid;
 
-  it("runs the command while the lease is held", async () => {
+  it("run until the lease ends", async () => {
     const [a, port] = [session(), await freePort()];
-    expect(await a.acquire("web", { command: serverCommand(port), port })).toContain(`on port ${port}`);
+    await a.acquire("web", { port });
+    expect(await a.exec("Web", serverCommand(port))).toContain(`on port ${port} and stops when web ends. Its output is in ${dir}`);
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(a.cwd);
     expect(await a.list()).toContain(`server on port ${port}`);
     await a.end();
@@ -186,37 +230,63 @@ describe("servers", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("keeps the same server, and restarts it when it died or the command changed", async () => {
-    const [a, port, other] = [session(), await freePort(), await freePort()];
-    const server = { command: serverCommand(port), port };
-    await a.acquire("web", server);
+  it("keep running when they are started again, and are replaced when they died or changed", async () => {
+    const [a, port] = [session(), await freePort()];
+    const [command, changed] = [serverCommand(port), serverCommand(port, "1")];
+    await a.acquire("web", { port });
+    await a.exec("web", command);
     const first = pidOf("web");
-    await a.acquire("web", server);
-    await a.acquire("web"); // without a command: the one that it has
+    await a.exec("web", command);
     expect(pidOf("web")).toBe(first);
+    await a.exec("web", changed);
+    const second = pidOf("web");
+    expect(second).not.toBe(first);
 
-    process.kill(-first, "SIGKILL");
+    process.kill(-second, "SIGKILL");
     await until(async () => !(await isListening(port)));
-    await a.acquire("web");
-    expect(pidOf("web")).not.toBe(first);
+    await a.exec("web", changed);
+    expect(pidOf("web")).not.toBe(second);
     expect(await isListening(port)).toBe(true);
-
-    await a.acquire("web", { command: serverCommand(other), port: other });
-    expect([await isListening(port), await isListening(other)]).toEqual([false, true]);
   });
 
-  it("releases the lease when the server can't start", async () => {
-    const [a, { port }] = [session(), await listen()];
-    await expect(a.acquire("web", { command: "echo broken; exit 1" })).rejects.toThrow("broken");
-    await expect(a.acquire("web", { command: serverCommand(port), port })).rejects.toThrow("already in use");
-    await expect(a.acquire("web", { port })).rejects.toThrow("only works with `command`");
+  it("are never started by lease_acquire", async () => {
+    const [a, port] = [session(), await freePort()];
+    await expect(a.acquire("web", { command: "sleep 60" })).rejects.toThrow("`command` is not a parameter");
+    await a.acquire("web", { port });
+    await a.exec("web", serverCommand(port));
+    const pid = pidOf("web");
+    expect(await a.acquire("web")).toContain("still runs.");
+    process.kill(-pid, "SIGKILL");
+    await until(async () => !(await isListening(port)));
+    expect(await a.acquire("web")).toContain("does not run any more. To start it again, call lease_exec.");
+    expect(pidOf("web")).toBe(pid);
+  });
+
+  it("need a lease of this session", async () => {
+    const [a, b] = [session(), session()];
+    await a.acquire("web");
+    await expect(b.exec("web", "sleep 60")).rejects.toThrow("Nothing was started, because this session doesn't hold web.");
+    await a.end();
+    await expect(a.exec("web", "sleep 60")).rejects.toThrow("Leases from an earlier turn have ended.");
     expect(readdirSync(dir)).toEqual([]);
-    expect(a.state.status).toBeUndefined();
   });
 
-  it("stops a server that is starting on Esc", async () => {
+  it("leave the lease with the agent when they can't start", async () => {
+    const [a, { port, close }] = [session(), await listen()];
+    await a.acquire("web", { port });
+    await expect(a.exec("web", serverCommand(port))).rejects.toThrow(/already in use[^]*You still hold web\./);
+    await close();
+    await expect(a.exec("web", "echo broken; exit 1")).rejects.toThrow(/broken\nYou still hold web\./);
+    expect(new LeaseStore(dir).read("web")).not.toHaveProperty("server");
+    expect(a.state.status).toBe("leases: web");
+    await a.exec("web", serverCommand(port));
+    expect(await isListening(port)).toBe(true);
+  });
+
+  it("stop on Esc while they start, and the lease ends", async () => {
     const [a, port, abort] = [session(), await freePort(), new AbortController()];
-    const starting = a.acquire("web", { command: "sleep 60", port }, abort.signal);
+    await a.acquire("web", { port });
+    const starting = a.exec("web", "sleep 60", abort.signal);
     starting.catch(() => {});
     await until(() => new LeaseStore(dir).read("web")?.server !== undefined);
     const pid = pidOf("web");
@@ -224,24 +294,5 @@ describe("servers", () => {
     await expect(starting).rejects.toThrow("aborted");
     expect(() => process.kill(-pid, 0)).toThrow();
     expect(readdirSync(dir)).toEqual([]);
-  });
-
-  it("names the lease that has the port", async () => {
-    const [a, b, port] = [session(), session(), await freePort()];
-    const server = { command: serverCommand(port), port };
-    await a.acquire(`port:${port}`, server);
-    await b.acquire("web", server);
-    await expect(b.acquire("web", server)).rejects.toThrow(`To use the port, acquire port:${port}.`);
-    expect(await heldNames()).toEqual([`port:${port}`]);
-  });
-
-  it("never gives two sessions the same port when they start at the same moment", async () => {
-    const [a, b, port] = [session(), session(), await freePort()];
-    const server = { command: serverCommand(port), port };
-    const results = await Promise.allSettled([a.acquire("web", server), b.acquire("site", server)]);
-    const winners = results.filter((result) => result.status === "fulfilled").length;
-    expect(winners).toBeLessThan(2); // both can fail: then each error names the other lease
-    expect(await heldNames()).toHaveLength(winners);
-    expect(await isListening(port)).toBe(winners === 1);
   });
 });

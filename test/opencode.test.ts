@@ -56,7 +56,7 @@ it("package.json points OpenCode at the plugin", async () => {
 
 it("keeps the tools that take and release away from scripts", async () => {
   const { tools } = await load();
-  expect([...tools].map(([name, { options }]) => [name, options.codemode])).toEqual([["lease_acquire", false], ["lease_release", false], ["lease_list", true]]);
+  expect([...tools].map(([name, { options }]) => [name, options.codemode])).toEqual([["lease_acquire", false], ["lease_exec", false], ["lease_release", false], ["lease_list", true]]);
   expect(tools.get("lease_acquire").description).toContain("Call lease_release as soon as you are done");
 });
 
@@ -86,12 +86,14 @@ it("lets a session wait for another one", async () => {
 it("asks for permission to run a command, and stops the server on unload", async () => {
   const { cwd, session, assert, unload } = await load();
   const [a, port] = [session("a"), await freePort()];
-  const server = { command: serverCommand(port), port };
+  const server = { lease: "web", command: serverCommand(port) };
+  await a.acquire("web", { port });
+  expect(assert).not.toHaveBeenCalled();
   assert.mockRejectedValueOnce(new Error("denied"));
-  await expect(a.acquire("web", server)).rejects.toThrow("denied");
-  expect(await heldNames()).toEqual([]);
+  await expect(a.call("lease_exec", server)).rejects.toThrow("denied");
+  expect(await isListening(port)).toBe(false);
 
-  await a.acquire("web", server);
+  await a.call("lease_exec", server);
   expect(assert).toHaveBeenLastCalledWith(expect.objectContaining({ sessionID: "a", action: "shell", resources: [server.command] }));
   expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(cwd);
   await unload();

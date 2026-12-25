@@ -74,6 +74,10 @@ function codex(connection: Connection, thread = "thread-1") {
       await hook("PreToolUse");
       return call("lease_acquire", { name, description: "for a test", ...more }, { threadId: thread }, options);
     },
+    exec: async (lease: string, command: string) => {
+      await hook("PreToolUse");
+      return call("lease_exec", { lease, command }, { threadId: thread });
+    },
   };
 }
 
@@ -101,9 +105,10 @@ describe.each(["v1", "v2"] as const)("with the official %s client", (version) =>
     expect(client.getServerVersion()).toEqual({ name: "lease-please", version: expect.any(String) });
     expect(client.getInstructions()).toContain("Call lease_acquire before you use something");
     const { tools } = await client.listTools();
-    expect(tools.map((tool: any) => tool.name)).toEqual(["lease_acquire", "lease_release", "lease_list"]); // not the one for hooks
+    expect(tools.map((tool: any) => tool.name)).toEqual(["lease_acquire", "lease_exec", "lease_release", "lease_list"]); // not the one for hooks
+    expect(client.getInstructions()).not.toContain("lease_exec"); // users can turn it off
     expect(tools[0].inputSchema.required).toEqual(["name", "description"]);
-    expect(tools.map((tool: any) => tool.annotations.destructiveHint)).toEqual([true, false, undefined]);
+    expect(tools.map((tool: any) => tool.annotations.destructiveHint)).toEqual([false, true, false, undefined]);
     await client.ping();
     expect(await call("lease_list", {})).toBe("No session holds a lease.");
     await expect(call("lease_steal", {})).rejects.toThrow("There is no tool lease_steal.");
@@ -128,7 +133,8 @@ describe.each(["v1", "v2"] as const)("with the official %s client", (version) =>
 
   it("releases everything when the client disconnects", async () => {
     const [a, port] = [await connect(version), await freePort()];
-    await codex(a).acquire("web", { command: serverCommand(port), port });
+    await codex(a).acquire("web", { port });
+    await codex(a).exec("web", serverCommand(port));
     expect(await isListening(port)).toBe(true);
     await a.client.close();
     await until(() => readdirSync(dir).length === 0);
@@ -140,10 +146,11 @@ it("says which arguments are wrong", async () => {
   const { call } = await connect();
   const acquire = (args: object) => call("lease_acquire", { name: "x", description: "y", ...args });
   await expect(call("lease_acquire", { description: null })).rejects.toThrow("Invalid arguments: `name` is missing, `description` is missing.");
-  await expect(acquire({ port: 0, command: "" })).rejects.toThrow("`port` must be from 1 to 65535, `command` must not be empty.");
+  await expect(acquire({ port: 0, command: "x" })).rejects.toThrow("`port` must be from 1 to 65535, `command` is not a parameter.");
+  await expect(call("lease_exec", { command: "" })).rejects.toThrow("`lease` is missing, `command` must not be empty.");
   await expect(acquire({ port: "3000", wait_minutes: "1", toString: 1 })).rejects.toThrow("`port` must be a whole number, `wait_minutes` must be a number, `toString` is not a parameter.");
   await expect(acquire({ name: 1, description: "y".repeat(201) })).rejects.toThrow("`name` must be a string, `description` must have at most 200 characters.");
-  expect(await acquire({ command: null, port: null })).toMatch(/^You hold x\./);
+  expect(await acquire({ wait_minutes: null, port: null })).toMatch(/^You hold x\./);
 });
 
 describe("plugin files", () => {
@@ -162,15 +169,15 @@ describe("plugin files", () => {
   });
 
   it("give Codex more time than the longest wait", () => {
-    expect(codexPlugin.mcpServers.leases.tool_timeout_sec).toBeGreaterThan(MAX_WAIT_MINUTES * 60 + 120); // and the start of a server
+    expect(codexPlugin.mcpServers.leases.tool_timeout_sec).toBeGreaterThan(MAX_WAIT_MINUTES * 60);
   });
 });
 
 describe("Codex", () => {
   it("runs the server in the folder of the agent and stops it at the end of the turn", async () => {
     const [agent, port] = [codex(await connect()), await freePort()];
-    const reply = await agent.acquire("web", { command: serverCommand(port), port });
-    expect(reply).toContain("When your turn ends or the user stops it, the lease ends too and the server stops.");
+    await agent.acquire("web", { port });
+    expect(await agent.exec("web", serverCommand(port))).toContain("When your turn ends or the user stops it, the lease ends too.");
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(agent.cwd);
     expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "thread-1", cwd: agent.cwd });
     expect(await agent.hook("Stop")).toBe(""); // Codex rejects other text
@@ -190,9 +197,8 @@ describe("Codex", () => {
 
   it("warns when the hooks don't run, and refuses a command without a known folder", async () => {
     const { call } = await connect();
-    const acquire = (args: object) => call("lease_acquire", { name: "web", description: "y", ...args }, { threadId: "t" });
-    await expect(acquire({ command: "sleep 60" })).rejects.toThrow("Ask the user to trust them in /hooks. You can take the lease without `command`.");
-    const reply = await acquire({});
+    const reply = await call("lease_acquire", { name: "web", description: "y" }, { threadId: "t" });
+    await expect(call("lease_exec", { lease: "web", command: "sleep 60" }, { threadId: "t" })).rejects.toThrow("Ask the user to trust them in /hooks. Until then, run the command in your own shell");
     expect(reply).toContain("the lease does NOT end with your turn: release it yourself before you finish. Ask the user to trust them in /hooks.");
     expect(reply).not.toContain("When your turn ends");
     expect(await call("lease_release", {}, { threadId: "t" })).toBe("Released web.");
@@ -200,7 +206,8 @@ describe("Codex", () => {
 
   it("doesn't keep the interrupt hook waiting for a server that is slow to stop", async () => {
     const [agent, port] = [codex(await connect()), await freePort()];
-    await agent.acquire("web", { command: serverCommand(port, 'process.on("SIGTERM", () => setTimeout(() => process.exit(), 1500))'), port });
+    await agent.acquire("web", { port });
+    await agent.exec("web", serverCommand(port, 'process.on("SIGTERM", () => setTimeout(() => process.exit(), 1500))'));
     const start = Date.now();
     await agent.hook("Interrupt");
     expect(Date.now() - start).toBeLessThan(1_000);
@@ -289,15 +296,17 @@ describe("Claude Code", () => {
 
   it("warns when the hooks don't run", async () => {
     const { call, cwd } = await connect();
-    const reply = await call("lease_acquire", { name: "web", description: "y", command: "sleep 60" }, { "claudecode/toolUseId": "toolu_x" });
-    expect(reply).toContain("The hooks of lease-please don't run");
+    for (const [tool, args] of [["lease_acquire", { name: "web", description: "y" }], ["lease_exec", { lease: "web", command: "sleep 60" }]] as const) {
+      expect(await call(tool, args, { "claudecode/toolUseId": "toolu_x" })).toContain("The hooks of lease-please don't run");
+    }
     expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "claude-session", cwd });
   });
 
-  it.each(["SIGINT", "SIGTERM"] as const)("releases everything on %s, also what a running call took", async (signal) => {
+  it.each(["SIGINT", "SIGTERM"] as const)("releases everything on %s, also what a running call works on", async (signal) => {
     const [connection, port] = [await connect(), await freePort()];
     await claude(connection).acquire("screen");
-    claude(connection).use("lease_acquire", { name: "web", description: "y", command: "sleep 60", port }).catch(() => {});
+    await claude(connection).use("lease_acquire", { name: "web", description: "y", port });
+    claude(connection).use("lease_exec", { lease: "web", command: "sleep 60" }).catch(() => {});
     await until(() => new LeaseStore(dir).read("web")?.server !== undefined);
     const { pid } = new LeaseStore(dir).read("web")!.server!;
     process.kill(connection.pid, signal);

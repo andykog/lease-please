@@ -1,4 +1,4 @@
-/** Connects the leases to pi: three tools, a command, a status line, and release at the end of each turn. */
+/** Connects the leases to pi: four tools, a command, a status line, and release at the end of each turn. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LeaseSession } from "./session.ts";
@@ -35,6 +35,12 @@ export default function leasePlease(pi: ExtensionAPI): void {
     ...tool("lease_acquire", "Lease acquire", "Take exclusive use of something agents can't share (a port, an app, the screen), waiting if another session has it"),
     promptGuidelines: GUIDELINES,
     // Sequential, and not callable from scripts: calls next to this one must not run before we hold the lease.
+    executionMode: "sequential",
+    exposure: "model-only",
+  });
+  pi.registerTool({
+    ...tool("lease_exec", "Lease exec", "Run a server or another long-running command that stops when a lease ends"),
+    // Sequential, and not callable from scripts: the lease must be there first, and calls after this one need the server.
     executionMode: "sequential",
     exposure: "model-only",
   });

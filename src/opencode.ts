@@ -36,7 +36,7 @@ export default {
           async execute(input, context) {
             const { sessionID, agent, messageID, id, signal, progress } = context;
             const args = input as Record<string, unknown>;
-            if (name === "lease_acquire" && typeof args.command === "string") {
+            if (name === "lease_exec" && typeof args.command === "string") {
               // The same rules as for the shell tool, although they see the command only as a whole.
               const source = { type: "tool" as const, messageID, id };
               await ctx.permission.assert({ sessionID, agent, source, action: "shell", resources: [args.command], save: [args.command] });
