@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import leasePlease from "../src/index.ts";
+import leasePlease from "../src/pi.ts";
 import { LeaseStore } from "../src/leases.ts";
 import { isListening } from "../src/process.ts";
 import { freePort, listen, serverCommand, startCli, tempDir, until } from "./helpers.ts";

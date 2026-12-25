@@ -51,7 +51,7 @@
   ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./src/pi.ts"
     ]
   },
   "scripts": {

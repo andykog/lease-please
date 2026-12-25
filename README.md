@@ -177,7 +177,7 @@ For OpenCode, add the path of this folder to `plugins` in its config. Codex need
 |---|---|
 | [src/leases.ts](src/leases.ts), [src/process.ts](src/process.ts) | The locks and the servers |
 | [src/session.ts](src/session.ts), [src/tools.ts](src/tools.ts) | What an agent session holds, and the tools with their texts |
-| [src/index.ts](src/index.ts) | Pi extension |
+| [src/pi.ts](src/pi.ts) | Pi extension |
 | [src/opencode.ts](src/opencode.ts) | OpenCode plugin |
 | [src/server.ts](src/server.ts), [src/mcp.ts](src/mcp.ts) | MCP server for Claude Code and Codex. The hooks in [.claude-plugin/plugin.json](.claude-plugin/plugin.json) and [.codex-plugin/plugin.json](.codex-plugin/plugin.json) call it when a turn ends |
 | [src/cli.ts](src/cli.ts) | The command |
