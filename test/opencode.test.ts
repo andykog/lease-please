@@ -3,8 +3,7 @@ import type { Plugin } from "@opencode/plugin";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import plugin from "../src/opencode.ts";
-import { isListening } from "../src/process.ts";
-import { freePort, serverCommand, tempDir, until } from "./helpers.ts";
+import { tempDir, until } from "./helpers.ts";
 
 let dir: string;
 beforeEach(() => {
@@ -17,7 +16,6 @@ async function load() {
   const cwd = tempDir();
   const tools = new Map<string, any>();
   const events: object[] = [];
-  const assert = vi.fn(async (_request: { action: string; resources: string[] }) => {});
   const unload = (await plugin.setup({
     location: { directory: cwd },
     event: {
@@ -29,7 +27,6 @@ async function load() {
         }
       },
     },
-    permission: { assert },
     tool: { transform: async (add: (editor: object) => void) => add({ add: (tool: any) => tools.set(tool.name, tool) }) },
   } as unknown as Plugin.Context)) as () => Promise<void>;
   onTestFinished(unload);
@@ -43,7 +40,7 @@ async function load() {
       return this.call("lease_acquire", { name, description: "for a test", ...more }, options);
     },
   });
-  return { cwd, tools, assert, unload, session };
+  return { tools, unload, session };
 }
 
 const heldNames = async () => (await new LeaseStore(dir).list()).map((lease) => lease.name).sort();
@@ -56,7 +53,7 @@ it("package.json points OpenCode at the plugin", async () => {
 
 it("keeps the tools that take and release away from scripts", async () => {
   const { tools } = await load();
-  expect([...tools].map(([name, { options }]) => [name, options.codemode])).toEqual([["lease_acquire", false], ["lease_exec", false], ["lease_release", false], ["lease_list", true]]);
+  expect([...tools].map(([name, { options }]) => [name, options.codemode])).toEqual([["lease_acquire", false], ["lease_release", false], ["lease_list", true]]);
   expect(tools.get("lease_acquire").description).toContain("Call lease_release as soon as you are done");
 });
 
@@ -83,20 +80,9 @@ it("lets a session wait for another one", async () => {
   expect(await waiting).toMatch(/^You hold screen\./);
 });
 
-it("asks for permission to run a command, and stops the server on unload", async () => {
-  const { cwd, session, assert, unload } = await load();
-  const [a, port] = [session("a"), await freePort()];
-  const server = { lease: "web", command: serverCommand(port) };
-  await a.acquire("web", { port });
-  expect(assert).not.toHaveBeenCalled();
-  assert.mockRejectedValueOnce(new Error("denied"));
-  await expect(a.call("lease_exec", server)).rejects.toThrow("denied");
-  expect(await isListening(port)).toBe(false);
-
-  await a.call("lease_exec", server);
-  expect(assert).toHaveBeenLastCalledWith(expect.objectContaining({ sessionID: "a", action: "shell", resources: [server.command] }));
-  expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(cwd);
+it("releases everything on unload", async () => {
+  const { session, unload } = await load();
+  await session("a").acquire("screen");
   await unload();
-  expect(await isListening(port)).toBe(false);
   expect(await heldNames()).toEqual([]);
 });

@@ -39,12 +39,6 @@ export default function leasePlease(pi: ExtensionAPI): void {
     exposure: "model-only",
   });
   pi.registerTool({
-    ...tool("lease_exec", "Lease exec", "Run a server or another long-running command that stops when a lease ends"),
-    // Sequential, and not callable from scripts: the lease must be there first, and calls after this one need the server.
-    executionMode: "sequential",
-    exposure: "model-only",
-  });
-  pi.registerTool({
     ...tool("lease_release", "Lease release", "Give back a lease taken with lease_acquire"),
     // Sequential, and not callable from scripts: calls that still use the thing must finish first.
     executionMode: "sequential",

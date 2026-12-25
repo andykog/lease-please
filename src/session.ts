@@ -3,19 +3,14 @@
 import { homedir } from "node:os";
 import { defaultDir, LeaseStore, normalizeName } from "./leases.ts";
 import type { Lease } from "./leases.ts";
-import { findListeners, isRunning, startServer, stopServer } from "./process.ts";
+import { endLease, stopLeftover } from "./leftovers.ts";
+import { describeListeners } from "./process.ts";
 
 export interface AcquireParams {
   name: string;
   description: string;
   port?: number;
   wait_minutes?: number;
-}
-
-export interface ExecParams {
-  /** Name of a lease that the session holds. */
-  lease: string;
-  command: string;
 }
 
 /** What a tool call knows about the session that makes it. */
@@ -50,12 +45,12 @@ const describeLeases = (leases: Lease[], isOurs: (lease: Lease) => boolean) =>
 const releaseAdvice = (ending = "When your turn ends or the user stops it, the lease ends too.") => `Call lease_release as soon as you are done. ${ending}`;
 
 export class LeaseSession {
-  readonly #store = new LeaseStore(defaultDir(), stopServer);
+  readonly #store = new LeaseStore(defaultDir(), endLease);
   /** The leases of this session, by name. */
   readonly #held = new Map<string, Lease>();
-  /** The acquire and exec calls that still run, by name. */
+  /** The acquire calls that still run, by name. */
   readonly #running = new Map<string, Promise<unknown>>();
-  /** The leases that are being released, by name. A server can need seconds to stop. */
+  /** The leases that are being released, by name. */
   readonly #releasing = new Map<string, Promise<void>>();
   /** Ids of the leases of other sessions that the agent was told about in this turn. */
   readonly #seen = new Set<string>();
@@ -72,12 +67,6 @@ export class LeaseSession {
   async acquire(params: AcquireParams, context: CallContext): Promise<string> {
     const name = normalizeName(params.name);
     return this.#run(name, context, (signal) => this.#acquire(name, params, { ...context, signal }));
-  }
-
-  /** Starts a command that runs until the lease ends. If that fails, the session keeps the lease. Returns the reply for the agent. */
-  async exec(params: ExecParams, context: CallContext): Promise<string> {
-    const name = normalizeName(params.lease);
-    return this.#run(name, context, (signal) => this.#exec(name, params.command, { ...context, signal }));
   }
 
   /** Gives back one lease, or all. Returns the reply for the agent. */
@@ -170,14 +159,14 @@ export class LeaseSession {
   #release(lease: Lease): Promise<void> {
     const running = this.#releasing.get(lease.name);
     if (running) return running;
-    const release = this.#stopAndRelease(lease).finally(() => this.#releasing.delete(lease.name));
+    const release = this.#endAndRelease(lease).finally(() => this.#releasing.delete(lease.name));
     this.#releasing.set(lease.name, release);
     return release;
   }
 
-  async #stopAndRelease(lease: Lease): Promise<void> {
+  async #endAndRelease(lease: Lease): Promise<void> {
     try {
-      await stopServer(lease);
+      await endLease(lease, this.#store.dir);
     } finally {
       this.#store.release(lease);
       if (this.#isOurs(lease)) this.#held.delete(lease.name);
@@ -187,6 +176,7 @@ export class LeaseSession {
 
   async #acquire(name: string, params: AcquireParams, { session, cwd, signal, say, ending }: CallContext): Promise<string> {
     let lease = this.#held.get(name);
+    let leftover: Awaited<ReturnType<typeof stopLeftover>>;
     if (lease) {
       if (params.port !== undefined && params.port !== lease.port) {
         throw new Error(`You already hold ${name}, ${lease.port ? `for port ${lease.port}` : "without a port"}. To change the port, release it first.`);
@@ -224,22 +214,23 @@ export class LeaseSession {
       try {
         const other = await this.#store.findPortHolder(lease);
         if (other) throw new Error(`Port ${lease.port} belongs to another lease, so ${name} was released:\n${describeLease(other, this.#isOurs(other))}\nTo use the port, acquire ${other.name}.`);
+        if (lease.port !== undefined) leftover = await stopLeftover(lease.port, this.#store.dir, session);
       } catch (error) {
         await this.#release(lease);
         throw error;
       }
     }
 
-    const { server, port } = lease;
+    const { port } = lease;
     const lines = [`You hold ${name}.`];
-    if (server) {
-      lines.push(`\`${server.command}\` ${(await isRunning(server, port)) ? "still runs" : "does not run any more. To start it again, call lease_exec"}.`);
+    if (leftover?.ours) {
+      lines.push(`A server that this session started earlier still uses port ${port}:\n${leftover.server}\nUse it, or stop it yourself.`);
     } else if (port) {
-      const listeners = await findListeners(port);
-      // Claude Code shows an agent only the names of the other tools. "If you have it": users can turn lease_exec off.
+      if (leftover) lines.push(`Stopped a server that another session left on port ${port}:\n${leftover.server}`);
+      const listeners = await describeListeners(port);
       lines.push(listeners
         ? `But something uses port ${port} without a lease:\n${listeners}\nIf you didn't start it, ask the user before you stop it.`
-        : "To start a server on it, use the tool lease_exec if you have it, not your shell. The server then stops when the lease ends.");
+        : "If you leave a server running on it for the user, it stays up until another session needs the port.");
     }
     lines.push(releaseAdvice(ending));
     const unseen = this.#takeUnseen(await this.#listForAgent());
@@ -247,41 +238,5 @@ export class LeaseSession {
       lines.push("Other sessions also hold these. If one is the same thing as yours, release yours and acquire it by that name:", ...unseen.map((other) => describeLease(other)));
     }
     return lines.join("\n");
-  }
-
-  async #exec(name: string, command: string, { cwd, signal, ending }: CallContext): Promise<string> {
-    const lease = this.#held.get(name);
-    if (!lease) throw new Error(`Nothing was started, because this session doesn't hold ${name}. Take it with lease_acquire first. Leases from an earlier turn have ended.`);
-    const { server, port } = lease;
-    const runs = server?.command === command && lease.cwd === cwd && (await isRunning(server, port));
-    if (!runs) await this.#restart(lease, command, cwd, signal);
-    return [
-      `\`${command}\` runs in ${shortPath(cwd)}${port ? ` on port ${port}` : ""} and stops when ${name} ends. Its output is in ${this.#store.logPath(lease)}.`,
-      releaseAdvice(ending),
-    ].join("\n");
-  }
-
-  /** Replaces the server of a lease that we hold. */
-  async #restart(lease: Lease, command: string, cwd: string, signal?: AbortSignal): Promise<void> {
-    await stopServer(lease);
-    try {
-      await startServer({
-        command,
-        port: lease.port,
-        cwd,
-        logPath: this.#store.logPath(lease),
-        signal,
-        onSpawn: (server) => {
-          Object.assign(lease, { server, cwd });
-          this.#store.update(lease);
-        },
-      });
-    } catch (error) {
-      if (signal?.aborted) throw error; // the lease ends now, and that stops the server
-      await stopServer(lease);
-      delete lease.server;
-      this.#store.update(lease);
-      throw new Error(`${(error as Error).message}\nYou still hold ${lease.name}. Call lease_exec again, or release it.`);
-    }
   }
 }

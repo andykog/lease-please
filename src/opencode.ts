@@ -34,17 +34,11 @@ export default {
           // Not callable from scripts: calls next to these could run before we hold the lease or after we released it.
           options: { codemode: name === "lease_list" },
           async execute(input, context) {
-            const { sessionID, agent, messageID, id, signal, progress } = context;
-            const args = input as Record<string, unknown>;
-            if (name === "lease_exec" && typeof args.command === "string") {
-              // The same rules as for the shell tool, although they see the command only as a whole.
-              const source = { type: "tool" as const, messageID, id };
-              await ctx.permission.assert({ sessionID, agent, source, action: "shell", resources: [args.command], save: [args.command] });
-            }
+            const { sessionID, signal, progress } = context;
             const session = sessions.get(sessionID) ?? new LeaseSession();
             sessions.set(sessionID, session);
             const say = (status: string) => void progress({ status }).catch(report);
-            return { content: await callTool(session, name, args, { session: sessionID, cwd: ctx.location.directory, signal, say }) };
+            return { content: await callTool(session, name, input as Record<string, unknown>, { session: sessionID, cwd: ctx.location.directory, signal, say }) };
           },
         });
       }

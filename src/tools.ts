@@ -1,13 +1,12 @@
 /** The tools as every agent sees them: names, texts, parameters, and what they call. */
 
-import type { AcquireParams, CallContext, ExecParams, LeaseSession } from "./session.ts";
+import type { AcquireParams, CallContext, LeaseSession } from "./session.ts";
 
 interface Parameter {
   type: "string" | "integer" | "number";
   description?: string;
   minimum?: number;
   maximum?: number;
-  minLength?: number;
   maxLength?: number;
 }
 
@@ -41,20 +40,8 @@ export const TOOLS = {
     ),
     run: (session, args, context) => session.acquire(args as unknown as AcquireParams, context),
   },
-  lease_exec: {
-    description:
-      "Run a server or another command that doesn't end by itself, on a lease that you hold. It stops when the lease ends. In your shell it would keep running and block the next session. If the lease has a port, this returns when the command listens on it.",
-    parameters: parameters(
-      {
-        lease: { type: "string", description: "Name of the lease" },
-        command: { type: "string", minLength: 1, description: "Shell command to run in the current folder, in the foreground. Replaces the one that runs on this lease" },
-      },
-      ["lease", "command"],
-    ),
-    run: (session, args, context) => session.exec(args as unknown as ExecParams, context),
-  },
   lease_release: {
-    description: "Give back a lease and stop its command. Without a name, gives back all of yours.",
+    description: "Give back a lease. Without a name, gives back all of yours.",
     parameters: parameters({ name: { type: "string" } }),
     run: (session, args) => session.release(args.name as string | undefined),
   },
@@ -67,11 +54,11 @@ export const TOOLS = {
 
 export type ToolName = keyof typeof TOOLS;
 
-/** When and how to use the tools. They are always in the context of the agent, so keep them short. Nothing here about lease_exec: users can turn that tool off. The reply of lease_acquire mentions it. */
+/** When and how to use the tools. They are always in the context of the agent, so keep them short. */
 export const GUIDELINES = [
   "Call lease_acquire before you use something on this machine that can't be duplicated and that another agent may use too: a fixed port, a desktop app, a browser profile, the screen, a device. Don't lease what you can have for yourself, such as files or any free port.",
   "In lease_acquire, name the thing and not your task, so that other agents choose the same name: `port:3000`, `screen`, `app:excel` (the product without the vendor), `browser-profile:work` (the name of the profile's folder). A name from the user or the project comes first.",
-  "Call lease_release as soon as you are done, and before a subagent needs the thing: it is another session. First stop what you started on it in your own shell. All leases end with your turn, so acquire again in a later turn.",
+  "Call lease_release as soon as you are done, and before a subagent needs the thing: it is another session. First stop what you started on it, except a server that the user may want to look at. All leases end with your turn, so acquire again in a later turn.",
 ];
 
 /** Checks the arguments and runs a tool. Returns the reply for the agent; the message of an error is for the agent too. */
@@ -94,10 +81,9 @@ function checkArguments({ properties, required }: Tool["parameters"], args: Reco
   return Object.fromEntries(given);
 }
 
-function findProblem({ type, minimum = -Infinity, maximum = Infinity, minLength = 0, maxLength = Infinity }: Parameter, value: unknown): string | undefined {
+function findProblem({ type, minimum = -Infinity, maximum = Infinity, maxLength = Infinity }: Parameter, value: unknown): string | undefined {
   if (type === "string") {
     if (typeof value !== "string") return "must be a string";
-    if (value.length < minLength) return "must not be empty";
     if (value.length > maxLength) return `must have at most ${maxLength} characters`;
     return undefined;
   }

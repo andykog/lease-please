@@ -1,79 +1,29 @@
-/** Servers that belong to a lease: start, check and stop. This file knows nothing about pi. */
+/** Processes and the ports they listen on: find and stop. This file knows nothing about any agent. */
 
-import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { connect } from "node:net";
-import { uptime } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { promisify } from "node:util";
 import { processStart } from "./leases.ts";
-import type { Lease, Server } from "./leases.ts";
-
-export interface StartOptions {
-  command: string;
-  port?: number;
-  cwd: string;
-  logPath: string;
-  signal?: AbortSignal;
-  /** Called right after the start. Save the server here, so it can be stopped if this process dies. */
-  onSpawn: (server: Server) => void;
-  timeoutMs?: number;
-}
-
-/** Runs the command and waits until its port listens. Without a port, only checks that it doesn't end at once. */
-export async function startServer({ command, port, cwd, logPath, signal, onSpawn, timeoutMs }: StartOptions): Promise<void> {
-  if (port !== undefined) await checkPortIsFree(port);
-  signal?.throwIfAborted();
-
-  const log = openSync(logPath, "w", 0o600);
-  // detached: the shell leads a new process group, so that stopServer reaches everything it starts.
-  const child = spawn(command, { shell: true, cwd, detached: true, stdio: ["ignore", log, log] });
-  closeSync(log);
-  if (child.pid === undefined) {
-    const [error] = await once(child, "error");
-    throw new Error(`Can't run \`${command}\` in ${cwd}: ${(error as Error).message}`);
-  }
-  child.unref();
-  onSpawn({ command, pid: child.pid, processStart: processStart(child.pid) });
-
-  const goal = port === undefined ? "" : ` before port ${port} was ready`;
-  const limit = timeoutMs ?? (port === undefined ? 1_000 : 120_000);
-  const deadline = Date.now() + limit;
-  for (;;) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`\`${command}\` ended with ${child.signalCode ?? `code ${child.exitCode}`}${goal}. It must keep running in the foreground.\n${lastOutput(logPath)}`);
-    }
-    if (port !== undefined && (await isListening(port))) return;
-    if (Date.now() >= deadline) {
-      if (port === undefined) return;
-      throw new Error(`\`${command}\` did not open port ${port} within ${limit / 1000} seconds.\n${lastOutput(logPath)}`);
-    }
-    await sleep(200, undefined, { signal });
-  }
-}
-
-/** Also false if the server doesn't listen on its port any more. */
-export async function isRunning({ pid, processStart: start }: Server, port?: number): Promise<boolean> {
-  return start !== undefined && processStart(pid) === start && (port === undefined || (await isListening(port)));
-}
+import type { Lease } from "./leases.ts";
 
 export async function checkPortIsFree(port: number): Promise<void> {
-  const listeners = await findListeners(port);
-  if (listeners) throw new Error(`Port ${port} is already in use:\n${listeners}\nlease-please did not start it, so it was not stopped. Use another port, or ask the user.`);
+  const listeners = await describeListeners(port);
+  if (listeners) throw new Error(`Port ${port} is already in use:\n${listeners}\nIt has no lease, so it was not stopped.`);
 }
 
-/** Stops the server of a lease with everything it started: SIGTERM, then SIGKILL. */
-export async function stopServer({ server, since }: Lease, graceMs = 5_000): Promise<void> {
+/** Stops the command that runs on a lease from the command line, with everything it started. */
+export async function stopServer({ server }: Lease): Promise<void> {
   if (!server) return;
   const start = processStart(server.pid);
-  // The shell can be gone while its children still run. They keep the group id from being reused,
-  // but only until a reboot. After that, the number can belong to anyone.
-  const ours = start === undefined ? since > Date.now() - uptime() * 1000 : start === server.processStart;
-  if (!ours) return;
-  // Kill takes a negative number as a group. A server from the command line shares the group of its
-  // terminal job, so there the processes are found by their parents.
-  const targets = signalAll([-server.pid], 0) ? [-server.pid] : await processTree(server.pid);
+  if (start === undefined || start !== server.processStart) return;
+  // It shares the process group of its terminal job, so its processes are found by their parents.
+  await stopProcesses(await processTree(server.pid));
+}
+
+/** SIGTERM, then SIGKILL. A negative number is a process group. */
+export async function stopProcesses(targets: number[], graceMs = 5_000): Promise<void> {
   signalAll(targets, "SIGTERM");
   if (await allEnd(targets, graceMs)) return;
   signalAll(targets, "SIGKILL");
@@ -110,6 +60,31 @@ async function allEnd(targets: number[], timeoutMs: number): Promise<boolean> {
   return true;
 }
 
+export interface ProcessRow {
+  pid: number;
+  /** The process group. A shell gives one to each job, so a server and its watcher share it. */
+  group: number;
+  /** In ms since the epoch. Can be up to 2 seconds too early, because `ps` rounds it down. */
+  started: number;
+}
+
+export async function listProcesses(): Promise<ProcessRow[]> {
+  return (await output("ps", ["-axo", "pid=,pgid=,lstart="])).trim().split("\n").map((line) => {
+    const [pid, group, ...started] = line.trim().split(/\s+/);
+    return { pid: Number(pid), group: Number(group), started: Date.parse(`${started.join(" ")} UTC`) };
+  });
+}
+
+/** The environment that a process started with, as `NAME=value`. Empty if it can't be read: macOS hides it for the programs of the system. */
+export async function readEnvironment(pid: number): Promise<string[]> {
+  if (process.platform !== "linux") return (await output("ps", ["eww", "-o", "command=", "-p", String(pid)])).split(/\s+/); // after the arguments
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  } catch {
+    return [];
+  }
+}
+
 /** Servers on `localhost` can listen on IPv4 or IPv6 only, so try both. */
 export async function isListening(port: number): Promise<boolean> {
   const results = await Promise.all(["127.0.0.1", "::1"].map((host) => canConnect(host, port)));
@@ -129,15 +104,21 @@ function canConnect(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** One line per process that listens on the port: pid, command and folder, as far as they can be read. Undefined if the port is free. */
-export async function findListeners(port: number): Promise<string | undefined> {
-  if (!(await isListening(port))) return undefined;
+/** The processes that listen on the port, as far as they can be identified. */
+export async function findListeners(port: number): Promise<number[]> {
+  if (!(await isListening(port))) return [];
   const pids = fieldsOf("p", await output("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]));
+  return [...new Set(pids.map(Number))];
+}
+
+/** One line per process that listens on the port: pid, command and folder, as far as they can be read. Undefined if the port is free. */
+export async function describeListeners(port: number): Promise<string | undefined> {
+  if (!(await isListening(port))) return undefined;
   const lines = await Promise.all(
-    [...new Set(pids)].map(async (pid) => {
+    (await findListeners(port)).map(async (pid) => {
       const [command, folder] = await Promise.all([
-        output("ps", ["-o", "command=", "-p", pid]),
-        output("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]),
+        output("ps", ["-o", "command=", "-p", String(pid)]),
+        output("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]),
       ]);
       return `- pid ${pid}: ${command.trim().slice(0, 200) || "unknown command"} (in ${fieldsOf("n", folder)[0] ?? "an unknown folder"})`;
     }),
@@ -152,14 +133,8 @@ const fieldsOf = (letter: string, text: string) =>
 /** The output of a command, or nothing if it is missing or fails. */
 async function output(command: string, args: string[]): Promise<string> {
   try {
-    return (await promisify(execFile)(command, args, { timeout: 5_000 })).stdout;
+    return (await promisify(execFile)(command, args, { timeout: 5_000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } })).stdout;
   } catch {
     return "";
   }
-}
-
-function lastOutput(logPath: string): string {
-  const lines = stripVTControlCharacters(readFileSync(logPath, "utf8")).trimEnd().split("\n").slice(-40);
-  const text = lines.join("\n").slice(-4_000);
-  return text ? `Its last output:\n${text}` : "It printed nothing.";
 }

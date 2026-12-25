@@ -19,11 +19,11 @@ export interface ProcessId {
   processStart: string;
 }
 
+/** The command that runs on a lease from the command line. */
 export interface Server {
   command: string;
-  /** The process that runs the command. If it leads a process group, the group belongs to the server too. */
   pid: number;
-  /** Missing if the shell was gone before its start time could be read. */
+  /** Missing if the command was gone before its start time could be read. */
   processStart?: string;
 }
 
@@ -125,12 +125,12 @@ function thisProcess(): ProcessId {
 
 export class LeaseStore {
   readonly dir: string;
-  readonly #stopServer: (lease: Lease) => Promise<void>;
+  readonly #endLease: (lease: Lease, dir: string) => Promise<void>;
 
-  /** `stopServer` stops the server of a dead or yielding lease. It runs before the lease is removed. */
-  constructor(dir: string, stopServer: (lease: Lease) => Promise<void> = async () => {}) {
+  /** `endLease` cleans up after a dead or yielding lease. It runs before the lease is removed. */
+  constructor(dir: string, endLease: (lease: Lease, dir: string) => Promise<void> = async () => {}) {
     this.dir = dir;
-    this.#stopServer = stopServer;
+    this.#endLease = endLease;
   }
 
   /** Takes a lease. Waits while another session holds it. */
@@ -215,11 +215,6 @@ export class LeaseStore {
     }
   }
 
-  /** Where the output of the lease's server goes. Removed with the lease. */
-  logPath(lease: Lease): string {
-    return join(this.dir, `${lease.id}.log`);
-  }
-
   #leasePath(name: string): string {
     return join(this.dir, `${encodeURIComponent(name)}.json`);
   }
@@ -245,18 +240,17 @@ export class LeaseStore {
   #remove(lease: Lease): boolean {
     const exists = this.#exists(lease);
     if (exists) rmSync(this.#leasePath(lease.name), { force: true });
-    rmSync(this.logPath(lease), { force: true });
     return exists;
   }
 
-  /** Removes a dead or yielding lease and its server. Returns false if another session is doing it. */
+  /** Cleans up after a dead or yielding lease and removes it. Returns false if another session is doing it. */
   async #stopAndRemove(lease: Lease): Promise<boolean> {
     const markers = this.#claim(lease);
     if (!markers) return false;
     try {
       const current = this.read(lease.name);
       if (current?.id === lease.id) {
-        await this.#stopServer(current);
+        await this.#endLease(current, this.dir);
         this.#remove(current);
       }
       return true;

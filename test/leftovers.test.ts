@@ -1,0 +1,140 @@
+import { readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, expect, it } from "vitest";
+import { LeaseStore } from "../src/leases.ts";
+import type { Lease } from "../src/leases.ts";
+import { endLease, stopLeftover } from "../src/leftovers.ts";
+import { isListening } from "../src/process.ts";
+import { freePort, isGone, listen, runInShell, serverCommand, startCli, startWorker, tempDir, until } from "./helpers.ts";
+
+let dir: string;
+let port: number;
+beforeEach(async () => {
+  dir = tempDir();
+  port = await freePort();
+});
+
+/** What a lease on the port says about its holder. By default, it was taken a moment ago. */
+const lease = (session: string | undefined, since = Date.now() - 1_000) => ({ session, port, since }) as Lease;
+
+/** Starts a server on the port in the background, as an agent does in its shell. Returns its process group. */
+async function serve(env: Record<string, string>, command = serverCommand(port)): Promise<number> {
+  const group = runInShell(`${command} &`, env);
+  await until(() => isListening(port));
+  return group;
+}
+
+it.each([
+  ["PI_SESSION_ID", "a", "a"],
+  ["CLAUDE_CODE_SESSION_ID", "a", "a"],
+  ["CLAUDE_CODE_SESSION_ID", "a", "a/subagent"], // the shell of a subagent knows only the session
+  ["CODEX_THREAD_ID", "a", "a"],
+  ["OPENCODE_SESSION_ID", "a", "a"],
+])("stops a server with %s=%s that session %s left, when another session needs the port", async (variable, id, session) => {
+  await serve({ [variable]: id });
+  await endLease(lease(session), dir);
+  expect(await isListening(port)).toBe(true); // the user can look at it
+  expect(await stopLeftover(port, dir, "b")).toEqual({ server: expect.stringContaining("- pid "), ours: false });
+  expect(await isListening(port)).toBe(false);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it.each<[string, Record<string, string>, () => Lease]>([
+  ["has no session id, like one of the user", {}, () => lease("a")],
+  ["has the id of another session", { PI_SESSION_ID: "abc" }, () => lease("a")],
+  ["has the id in another variable", { MY_PI_SESSION_ID: "a" }, () => lease("a")],
+  ["started before the lease", { PI_SESSION_ID: "a" }, () => lease("a", Date.now() + 5_000)],
+  ["runs while the lease is held on the command line", { PI_SESSION_ID: "a" }, () => lease(undefined)],
+])("leaves a server alone that %s", async (_, env, ended) => {
+  await serve(env);
+  await endLease(ended(), dir);
+  expect(readdirSync(dir)).toEqual([]);
+  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await isListening(port)).toBe(true);
+});
+
+it("leaves a server alone that started after the lease", async () => {
+  await endLease(lease("a"), dir);
+  await serve({ PI_SESSION_ID: "a" });
+  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await isListening(port)).toBe(true);
+});
+
+it("leaves another server alone that got the port after the leftover ended", async () => {
+  const group = await serve({ PI_SESSION_ID: "a" });
+  await endLease(lease("a"), dir);
+  process.kill(-group, "SIGKILL");
+  await until(async () => !(await isListening(port)));
+  await serve({ PI_SESSION_ID: "a" });
+  expect(await stopLeftover(port, dir, "b")).toBeUndefined();
+  expect(await isListening(port)).toBe(true);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("keeps a server for the session that left it, also over several turns", async () => {
+  await serve({ PI_SESSION_ID: "a" });
+  await endLease(lease("a"), dir);
+  expect(await stopLeftover(port, dir, "a")).toMatchObject({ ours: true });
+  await endLease(lease("a", Date.now() + 5_000), dir); // it is older than this lease
+  expect(await isListening(port)).toBe(true);
+  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await isListening(port)).toBe(false);
+});
+
+it("forgets a server that its session stopped itself", async () => {
+  const group = await serve({ PI_SESSION_ID: "a" });
+  await endLease(lease("a"), dir);
+  process.kill(-group, "SIGKILL");
+  await until(async () => !(await isListening(port)));
+  await endLease(lease("a"), dir);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("stops a watcher too, also when it started the server again after the lease", async () => {
+  const watcher = join(dir, "watcher.cjs");
+  const server = `require("http").createServer((_, r) => r.end(String(process.pid))).listen(${port})`;
+  writeFileSync(watcher, `const run = () => require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}]).on("exit", run); run()`);
+  const pid = async () => Number(await fetch(`http://127.0.0.1:${port}`).then((reply) => reply.text(), () => 0)); // 0 while it is down
+  const group = await serve({ PI_SESSION_ID: "a" }, `"${process.execPath}" "${watcher}"`);
+  await endLease(lease("a"), dir);
+  const first = await pid();
+  process.kill(first, "SIGKILL");
+  await until(async () => ![0, first].includes(await pid()));
+  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  await until(() => isGone(-group));
+  expect(await isListening(port)).toBe(false);
+});
+
+it("stops only the server when its process group is older than the lease", async () => {
+  const group = runInShell(`sleep 60 & sleep 4; ${serverCommand(port)} & wait`, { PI_SESSION_ID: "a" });
+  await until(() => isListening(port));
+  await endLease(lease("a", Date.now() - 1_000), dir);
+  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await isListening(port)).toBe(false);
+  expect(isGone(-group)).toBe(false);
+}, 15_000);
+
+it("finds the server of a session that was killed", async () => {
+  const holder = startWorker("hold", dir, `port:${port}`);
+  await holder.said("held");
+  await serve({ PI_SESSION_ID: `worker-${holder.child.pid}` });
+  await holder.kill();
+  await new LeaseStore(dir, endLease).acquire({ name: `port:${port}`, description: "", session: "b", cwd: "/" }, { timeoutMs: 0 });
+  expect(await stopLeftover(port, dir, "b")).toMatchObject({ ours: false });
+  expect(await isListening(port)).toBe(false);
+});
+
+it("makes way for a command of the user", async () => {
+  await serve({ PI_SESSION_ID: "a" });
+  await endLease(lease("a"), dir);
+  const cli = startCli(dir, ["--port", String(port), "echo", "done"]);
+  expect(await cli.done).toBe("done\n");
+  expect(cli.errors()).toContain(`stopped a server that an agent left on port ${port}:\n- pid `);
+});
+
+it("ignores a damaged record", async () => {
+  const other = await listen();
+  writeFileSync(join(dir, `port-${other.port}.leftover`), "{");
+  expect(await stopLeftover(other.port, dir, "b")).toBeUndefined();
+  expect(await isListening(other.port)).toBe(true);
+});

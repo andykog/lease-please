@@ -56,7 +56,7 @@ async function runHook(hook: HookArguments, meta: ToolCall["meta"]): Promise<voi
   } else if (hook.event === "end") {
     await Promise.all([agents.get(main)?.leases.endTurn(), hook.tasks && closeStoppedSubagents(hook.tasks)]);
   } else if (hook.event === "interrupt") {
-    // Codex allows this hook 3 seconds, and a server can need longer to stop. So the hook doesn't wait.
+    // Codex allows this hook 3 seconds, and looking for a server on the port can take longer. So the hook doesn't wait.
     // Claude Code cancels the running calls just after the hook. They clean up themselves, but one can end in between.
     void sleep(100)
       .then(() => agents.get(main)?.leases.endTurn())
@@ -83,10 +83,6 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
   const { leases, cwd, session } = getAgent(thread ?? caller ?? MAIN);
   const hooksRun = cwd !== undefined && (thread !== undefined || caller !== undefined);
 
-  // Codex runs the server in the folder of the plugin, so only the hook knows where the agent works.
-  if (thread && !hooksRun && name === "lease_exec") {
-    throw new Error("lease_exec needs the hooks of lease-please, and they don't run. Ask the user to trust them in /hooks. Until then, run the command in your own shell, and stop it before you release the lease.");
-  }
   const fix = thread ? "Ask the user to trust them in /hooks" : "Tell the user";
 
   // Claude Code gives up on a call that says nothing for 30 minutes.
@@ -96,6 +92,7 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
   try {
     return await callTool(leases, name, args, {
       session: session ?? thread ?? process.env.CLAUDE_CODE_SESSION_ID ?? "unknown",
+      // Codex runs the server in the folder of the plugin, so only the hook knows where the agent works.
       cwd: cwd ?? (thread ? "an unknown folder" : process.cwd()),
       signal,
       say,
@@ -108,8 +105,6 @@ async function runTool({ name, arguments: args, meta, signal, progress }: ToolCa
 
 const annotations: Record<ToolName, object> = {
   lease_acquire: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  // Runs any shell command, outside the checks and the sandbox that the agent has for its shell.
-  lease_exec: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   lease_release: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   lease_list: { readOnlyHint: true, openWorldHint: false },
 };

@@ -12,7 +12,8 @@ For OpenCode, add the path of this folder to `plugins` in its config. Codex need
 
 | File | What it does |
 |---|---|
-| [src/leases.ts](src/leases.ts), [src/process.ts](src/process.ts) | The locks and the servers |
+| [src/leases.ts](src/leases.ts) | The locks |
+| [src/leftovers.ts](src/leftovers.ts), [src/process.ts](src/process.ts) | Servers that agents leave running, and how to find and stop processes |
 | [src/session.ts](src/session.ts), [src/tools.ts](src/tools.ts) | What an agent session holds, and the tools with their texts |
 | [src/pi.ts](src/pi.ts) | Pi extension |
 | [src/opencode.ts](src/opencode.ts) | OpenCode plugin |

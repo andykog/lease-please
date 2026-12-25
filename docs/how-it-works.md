@@ -3,8 +3,7 @@
 The details behind the [readme](../README.md).
 
 - [Leases](#leases)
-- [Commands on a lease](#commands-on-a-lease)
-- [Turn off lease_exec](#turn-off-lease_exec)
+- [Servers that agents leave running](#servers-that-agents-leave-running)
 - [Limits](#limits)
 - [Notes for each agent](#notes-for-each-agent)
 - [Lease files](#lease-files)
@@ -19,33 +18,28 @@ The details behind the [readme](../README.md).
 
 Two agents can still choose different names for the same thing. So before an agent gets a lease, it sees the leases of others that it hasn't seen in this turn, and checks if its own is one of them.
 
-**Ports.** Only one lease can cover a port. The name `port:3000` says which one it is. For any other name, the agent passes it: `lease_acquire({ name: "web-server", port: 3000, … })`. If something without a lease already uses the port, the agent gets the lease and is told which process that is.
+**Ports.** Only one lease can cover a port. The name `port:3000` says which one it is. For any other name, the agent passes it: `lease_acquire({ name: "web-server", port: 3000, … })`. If something without a lease already uses the port, the agent gets the lease and is told which process that is. The exception is a [server that another agent left](#servers-that-agents-leave-running).
 
 **Subagents** are sessions of their own. They don't share the leases of the agent that started them, and theirs end when they stop.
 
-## Commands on a lease
+## Servers that agents leave running
 
-`lease_exec` needs a lease that the session holds. The command runs in the session's folder and must stay in the foreground. If the lease has a port, the call returns when the command listens on it. The agent gets the path of the log file.
+When a session's lease on a port ends, lease-please looks at what listens on that port. It remembers the server if it started during the lease and has the id of the session in its environment: `PI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or `OPENCODE_SESSION_ID`. The server keeps running.
 
-When the lease ends, the command and everything it started get SIGTERM, and SIGKILL after 5 seconds. If the command can't start, for example because the port is in use, the agent keeps the lease and can try again. lease-please never stops a process that it didn't start.
+What happens next depends on who takes a lease on the port:
 
-The readme says [why agents should use it](../README.md#why-lease_exec) and [what each agent checks before it runs a command](../README.md#permissions-for-lease_exec).
+- **Another session, or you with the [command line](../README.md#command-line)**: the server gets SIGTERM, and SIGKILL after 5 seconds.
+- **The same session**: the server stays, and the agent is told to use it or stop it.
 
-## Turn off lease_exec
+The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
 
-The other tools work without it.
+Some servers of agents are not recognized. They are treated like yours: the agent is told what uses the port, and to ask you.
 
-- **Claude Code**: add `"mcp__plugin_lease-please_leases__lease_exec"` to `permissions.deny` in your `settings.json`.
-- **Codex**: add this to your `config.toml`:
+- A server that started before the lease, or that didn't listen yet when the lease ended.
+- A server in a container.
+- A server that is part of macOS, such as `/usr/sbin/httpd`: macOS hides its environment.
 
-  ```toml
-  [plugins."lease-please@andykog".mcp_servers.leases]
-  disabled_tools = ["lease_exec"]
-  ```
-- **OpenCode**: add `{ "action": "lease_exec", "resource": "*", "effect": "deny" }` to `permissions` in your config.
-- **Pi**: start it with `pi --exclude-tools lease_exec`.
-
-Agents then start servers in their own shell. They are told to stop them before they release the lease, but nothing makes sure of that.
+One of yours can be mistaken for an agent's only if you start it in a terminal that an agent opened, on the same port, while that agent has the lease.
 
 ## Limits
 
@@ -53,7 +47,7 @@ Agents then start servers in their own shell. They are told to stop them before 
 - One user on one machine. Don't put the lease folder on a disk that several machines share.
 - One holder per name.
 - Two agents that hold one thing each and wait for the other's both wait until the time limit.
-- A command that moves itself to the background (a daemon) is not stopped.
+- A command from the command line that moves itself to the background (a daemon) is not stopped.
 
 ## Notes for each agent
 
@@ -68,15 +62,8 @@ Agents then start servers in their own shell. They are told to stop them before 
 
 **Codex**
 
-- Until you trust the hooks, agents are told to release their leases themselves, and `lease_exec` doesn't work. To trust them, open `/hooks` and press `t`.
+- Until you trust the hooks, agents are told to release their leases themselves. To trust them, open `/hooks` and press `t`.
 - It runs no hook when a turn fails, for example because of an API error, or when a subagent is interrupted. The lease then stays until the next turn ends or the session closes.
-- It gives plugins only a few environment variables, such as `PATH` and `HOME`. A command of `lease_exec` that needs others must set them itself.
-- Without a terminal (`codex exec`), it refuses tools that need approval, such as `lease_exec`. To allow it there, add this to your `config.toml`:
-
-  ```toml
-  [plugins."lease-please@andykog".mcp_servers.leases.tools.lease_exec]
-  approval_mode = "approve"
-  ```
 
 ## Lease files
 
@@ -92,12 +79,7 @@ Other programs can read the leases, for example to show them or to check a port 
   "port": 3000,
   "since": 1798146243754,
   "pid": 4242,
-  "processStart": "Thu Dec 24 21:04:03 2026",
-  "server": {
-    "command": "npm run dev",
-    "pid": 4310,
-    "processStart": "Thu Dec 24 21:04:05 2026"
-  }
+  "processStart": "Thu Dec 24 21:04:03 2026"
 }
 ```
 
@@ -108,8 +90,8 @@ Other programs can read the leases, for example to show them or to check a port 
 - `since` is in milliseconds since 1970.
 - `"yields": true` is there if the lease was taken with `--yield`.
 - `processStart` tells the process from a later one with the same `pid`. On macOS it is the start time in UTC from `ps -o lstart=`. On Linux it is the boot id and the start time from `/proc/<pid>/stat`.
-- `server` is there only if a command runs on the lease.
+- `server` is there only if the lease was taken on the command line. It has the `command`, its `pid` and its `processStart`.
 
 A lease is dead when no process has that `pid` and `processStart`. Don't delete the file of a dead lease: two programs that do this at the same time can delete each other's new lease. The next session that looks at the leases removes it safely.
 
-Next to them are the server logs (`<id>.log`) and files that exist only for a moment (`.tmp`, `.claim`).
+Next to them are the servers that agents left running (`port-3000.leftover`) and files that exist only for a moment (`.tmp`, `.claim`).

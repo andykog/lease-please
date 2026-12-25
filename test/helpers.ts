@@ -57,6 +57,26 @@ function start(path: string, args: string[], options: SpawnOptions = {}): Worker
   };
 }
 
+/** Runs a command as the shell tool of an agent does, in its own process group. Returns the group. */
+export function runInShell(command: string, env: Record<string, string> = {}): number {
+  const { PI_SESSION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID, ...clean } = process.env; // an agent can run the tests
+  const { pid } = spawn("bash", ["-c", command], { detached: true, stdio: "ignore", env: { ...clean, ...env } });
+  onTestFinished(() => {
+    if (!isGone(-pid!)) process.kill(-pid!, "SIGKILL");
+  });
+  return pid!;
+}
+
+/** A negative number is a process group. */
+export function isGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Listens on a free port until the test ends or `close` is called. */
 export async function listen(): Promise<{ port: number; close: () => Promise<void> }> {
   const server = createServer();

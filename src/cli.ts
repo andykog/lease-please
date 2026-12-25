@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { defaultDir, LeaseStore, normalizeName, processStart } from "./leases.ts";
 import type { Lease } from "./leases.ts";
+import { endLease, stopLeftover } from "./leftovers.ts";
 import { checkPortIsFree, stopServer } from "./process.ts";
 import { LeaseSession } from "./session.ts";
 
@@ -63,7 +64,7 @@ async function main(args: string[]): Promise<number> {
   }
   const { command, rest, name, yields } = parsed;
   const line = [command, ...rest].join(" ");
-  const store = new LeaseStore(defaultDir(), stopServer);
+  const store = new LeaseStore(defaultDir(), endLease);
   const lease = await store.acquire(
     { name, description: parsed.description ?? line, cwd: process.cwd(), port: parsed.port, ...(yields && { yields }) },
     { timeoutMs: Infinity, onWait: (holder) => say(`waiting for ${describe(holder)}`) },
@@ -72,7 +73,11 @@ async function main(args: string[]): Promise<number> {
   try {
     const other = await store.findPortHolder(lease);
     if (other) throw new Error(`Port ${lease.port} belongs to the lease ${describe(other)}. To wait for it, use --name ${other.name}.`);
-    if (lease.port !== undefined) await checkPortIsFree(lease.port);
+    if (lease.port !== undefined) {
+      const leftover = await stopLeftover(lease.port, store.dir);
+      if (leftover) say(`stopped a server that an agent left on port ${lease.port}:\n${leftover.server}`);
+      await checkPortIsFree(lease.port);
+    }
     // In the foreground of the terminal, so that keys and Ctrl+C reach the command as usual.
     const child = spawn(command, rest, { stdio: "inherit" });
     const ended = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;

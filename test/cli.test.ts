@@ -74,6 +74,19 @@ it("stops the command and its children when it is stopped itself", async () => {
   expect(files(dir)).toEqual([]);
 });
 
+it("has its command stopped by the next one when it was killed", async () => {
+  const [dir, port] = [tempDir(), await freePort()];
+  const args = ["--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`];
+  const old = startCli(dir, args);
+  await old.said("ready");
+  old.child.kill("SIGKILL"); // its command keeps the output open, so the worker can't be awaited
+  const next = startCli(dir, args);
+  await next.said("ready");
+  next.child.kill();
+  await next.done.catch(() => {});
+  expect(await isListening(port)).toBe(false);
+});
+
 it("replaces an older command that yields, and that one says why it stopped", async () => {
   const [dir, first, second, port] = [tempDir(), tempDir(), tempDir(), await freePort()];
   const args = ["--yield", "--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`];
