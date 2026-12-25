@@ -2,7 +2,10 @@
   "name": "lease-please",
   "version": "0.1.0",
   "description": "Lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen.",
-  "author": { "name": "Andrew Kogut", "email": "mail@akogut.com" },
+  "author": {
+    "name": "Andrew Kogut",
+    "email": "mail@akogut.com"
+  },
   "homepage": "https://github.com/andykog/lease-please#readme",
   "repository": "https://github.com/andykog/lease-please",
   "license": "MIT",
@@ -13,9 +16,13 @@
   "mcpServers": {
     "leases": {
       "command": "node",
-      "args": ["./dist/server.js"],
+      "args": [
+        "./dist/server.js"
+      ],
       "cwd": ".",
-      "env_vars": ["LEASE_PLEASE_DIR"],
+      "env_vars": [
+        "LEASE_PLEASE_DIR"
+      ],
       "tool_timeout_sec": 3900
     }
   },
@@ -29,14 +36,57 @@
               "type": "mcp_tool",
               "server": "leases",
               "tool": "lease_hook",
-              "input": { "event": "call", "cwd": "${cwd}" }
+              "input": {
+                "event": "call",
+                "cwd": "${cwd}"
+              }
             }
           ]
         }
       ],
-      "Stop": [{ "hooks": [{ "type": "mcp_tool", "server": "leases", "tool": "lease_hook", "input": { "event": "end" } }] }],
-      "SubagentStop": [{ "hooks": [{ "type": "mcp_tool", "server": "leases", "tool": "lease_hook", "input": { "event": "end" } }] }],
-      "Interrupt": [{ "hooks": [{ "type": "mcp_tool", "server": "leases", "tool": "lease_hook", "input": { "event": "interrupt" }, "timeout": 3 }] }]
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "leases",
+              "tool": "lease_hook",
+              "input": {
+                "event": "end"
+              }
+            }
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "leases",
+              "tool": "lease_hook",
+              "input": {
+                "event": "end"
+              }
+            }
+          ]
+        }
+      ],
+      "Interrupt": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "leases",
+              "tool": "lease_hook",
+              "input": {
+                "event": "interrupt"
+              },
+              "timeout": 3
+            }
+          ]
+        }
+      ]
     }
   }
 }
