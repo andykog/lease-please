@@ -101,7 +101,7 @@ If an agent leaves its dev server running when its turn ends, you can still look
 
 ## Good to know
 
-Leases work for one user on one machine.
+It works on macOS, Linux and Windows. Leases work for one user on one machine.
 
 More in [how it works](https://github.com/andykog/lease-please/blob/main/docs/how-it-works.md): names, ports, all limits, notes for each agent, and the format of the lease files.
 

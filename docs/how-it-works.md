@@ -28,10 +28,12 @@ When a session's lease on a port ends, lease-please looks at what listens on tha
 
 What happens next depends on who takes a lease on the port:
 
-- **Another session, or you with the [command line](../README.md#your-own-dev-server)**: the server gets SIGTERM, and SIGKILL after 5 seconds.
+- **Another session, or you with the [command line](../README.md#your-own-dev-server)**: the server gets SIGTERM, and SIGKILL after 5 seconds. Windows has no such signals, so there it is ended at once.
 - **The same session**: the server stays, and the agent is told to use it or stop it.
 
 The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
+
+Windows has no process groups. There, the shell that started the server is stopped with everything it started, or only the part that started during the lease.
 
 One command can start servers on several ports. If another of these ports has a lease, its server keeps running, with what it needs. If that is the same process, neither is stopped, and the agent is told why.
 
@@ -40,6 +42,7 @@ Some servers of agents are not recognized. They are treated like yours: the agen
 - A server that started before the lease, or that didn't listen yet when the lease ended.
 - A server in a container.
 - A server that is part of macOS, such as `/usr/sbin/httpd`: macOS hides its environment.
+- On Windows, a server that runs as administrator, or any server if a policy keeps PowerShell from compiling code: its environment can't be read.
 
 One of yours can be mistaken for an agent's only if you start it in a terminal that an agent opened, on the same port, while that agent has the lease.
 
@@ -50,6 +53,8 @@ One of yours can be mistaken for an agent's only if you start it in a terminal t
 - One holder per name.
 - Two agents that hold one thing each and wait for the other's both wait until the time limit.
 - A command from the command line that moves itself to the background (a daemon) is not stopped.
+- On Windows, if `lease-please` itself is killed, what its command started can keep running. The next session is told that something uses the port. Ctrl+C works as usual.
+- Windows and WSL don't share leases, although they can share ports.
 
 ## Notes for each agent
 
@@ -69,7 +74,7 @@ One of yours can be mistaken for an agent's only if you start it in a terminal t
 
 ## Lease files
 
-Other programs can read the leases, for example to show them or to check a port before they use it. Each live lease is one JSON file in `~/.local/state/lease-please`, named after the lease: `port%3A3000.json`, encoded with `encodeURIComponent`.
+Other programs can read the leases, for example to show them or to check a port before they use it. Each live lease is one JSON file in `~/.local/state/lease-please` (on Windows too, in your user folder), named after the lease: `port%3A3000.json`, encoded with `encodeURIComponent`.
 
 ```json
 {
@@ -91,7 +96,7 @@ Other programs can read the leases, for example to show them or to check a port 
 - `port` is missing if the lease isn't for a port.
 - `since` is in milliseconds since 1970.
 - `"yields": true` is there if the lease was taken with `--yield`.
-- `processStart` tells the process from a later one with the same `pid`. On macOS it is the start time in UTC from `ps -o lstart=`. On Linux it is the boot id and the start time from `/proc/<pid>/stat`.
+- `processStart` tells the process from a later one with the same `pid`. On macOS it is the start time in UTC from `ps -o lstart=`. On Linux it is the boot id and the start time from `/proc/<pid>/stat`. On Windows it is the start time as a [file time](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times), which PowerShell shows with `(Get-Process -Id <pid>).StartTime.ToFileTimeUtc()`.
 - `server` is there only if the lease was taken on the command line. It has the `command`, its `pid` and its `processStart`.
 
 A lease is dead when no process has that `pid` and `processStart`. Don't delete the file of a dead lease: two programs that do this at the same time can delete each other's new lease. The next session that looks at the leases removes it safely.

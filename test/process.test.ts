@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkPortIsFree, isListening, listProcesses, processStart, stopProcesses, stopServer } from "../src/process/index.ts";
+import { checkPortIsFree, IS_WINDOWS, isListening, listProcesses, processStart, stopProcesses, stopServer } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, until } from "./helpers.ts";
 
 it("finds a server that listens on IPv6 only", async () => {
@@ -17,7 +17,8 @@ it("says who uses a port", async () => {
   await checkPortIsFree(port);
 });
 
-it("stops a process group, also when its shell is gone and it ignores SIGTERM", async () => {
+// Windows has no process groups, and no signals that a process could ignore.
+it.skipIf(IS_WINDOWS)("stops a process group, also when its shell is gone and it ignores SIGTERM", async () => {
   const port = await freePort();
   const group = runInShell(`${serverCommand(port, 'process.on("SIGTERM", () => {})')} & sleep 60`);
   await until(() => isListening(port));
@@ -28,7 +29,7 @@ it("stops a process group, also when its shell is gone and it ignores SIGTERM", 
   await stopProcesses([-group], 200); // nothing left: no error
 });
 
-it("doesn't wait for a process that has ended but that its parent doesn't clean up", async () => {
+it.skipIf(IS_WINDOWS)("doesn't wait for a process that has ended but that its parent doesn't clean up", async () => {
   const parent = runInShell("sleep 60 & exec sleep 61");
   let child: number | undefined;
   await until(async () => (child = (await listProcesses()).find((row) => row.parent === parent)?.pid) !== undefined);

@@ -9,16 +9,17 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lease, LeaseStore } from "./leases.ts";
-import { describeListeners, findListeners, isListening, listProcesses, processStart, processTree, readEnvironment, stopProcesses, stopServer } from "./process/index.ts";
-import type { ProcessId } from "./process/index.ts";
+import { describeListeners, findListeners, IS_WINDOWS, isListening, listProcesses, processStart, processTree, readEnvironment, stopProcesses, stopServer } from "./process/index.ts";
+import type { ProcessId, ProcessRow } from "./process/index.ts";
 
 /** Agents set these for the commands in their shell, and servers inherit them. */
 const SESSION_VARIABLES = ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID"];
 
 /** A server with what runs around it, such as npm or a watcher that would start it again. */
 interface Job {
+  /** The process group. On Windows, which has none, the oldest parent of the server that started during the lease. */
   group: number;
-  /** The whole process group started during the lease, so all of it can be stopped. Otherwise only `processes`. */
+  /** All of the job started during the lease, so all of it can be stopped. Otherwise only `processes`. */
   whole: boolean;
   processes: ProcessId[];
 }
@@ -107,9 +108,17 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
   if (listeners.some((pid) => keep.has(pid))) return undefined;
   return jobs.flatMap((job) => {
     if (!job.whole) return job.processes.map(({ pid }) => pid);
-    const members = rows.filter(({ group }) => group === job.group).map(({ pid }) => pid);
-    return members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
+    const members = membersOf(job, rows);
+    return IS_WINDOWS || members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
   });
+}
+
+/** What runs in a whole job now. */
+function membersOf({ group, processes }: Job, rows: ProcessRow[]): number[] {
+  if (!IS_WINDOWS) return rows.filter((row) => row.group === group).map(({ pid }) => pid);
+  // The number of the group can belong to another process by now, so start from the processes that are known.
+  const alive = processes.filter((known) => rows.some(({ pid, processStart }) => pid === known.pid && processStart === known.processStart));
+  return [...new Set(alive.flatMap(({ pid }) => processTree(pid, rows)))];
 }
 
 /** The servers on the port that the session started since then. */
@@ -118,35 +127,36 @@ async function findJobs(port: number, session: string, since: number): Promise<J
   if (listeners.length === 0) return [];
   const rows = await listProcesses();
   const jobs = new Map<number, Job>();
-  for (const { pid, group, started } of rows.filter((row) => listeners.includes(row.pid))) {
-    const isNew = (time: number) => time + 2_000 > since; // start times are rounded down
-    if (!isNew(started)) continue;
-    const environment = await readEnvironment(pid);
+  const isNew = ({ started }: ProcessRow) => started + (IS_WINDOWS ? 0 : 2_000) > since; // start times are rounded down
+  for (const server of rows.filter((row) => listeners.includes(row.pid) && isNew(row))) {
+    const environment = await readEnvironment(server.pid);
     if (!SESSION_VARIABLES.some((name) => environment.includes(`${name}=${session}`))) continue;
-    const members = rows.filter((row) => row.group === group);
+    const group = server.group ?? oldestParent(server, rows, isNew);
+    const tree = IS_WINDOWS ? processTree(group, rows) : [];
+    const members = rows.filter((row) => (IS_WINDOWS ? tree.includes(row.pid) : row.group === group));
     // An older process in the group can be the agent itself, or a terminal.
-    const whole = members.every((row) => isNew(row.started));
-    const processes = identify(whole ? members.map((row) => row.pid) : [pid]);
+    const whole = members.every(isNew);
+    const processes = (whole ? members : [server]).map(({ pid, processStart }) => ({ pid, processStart }));
     jobs.set(group, { group, whole, processes: [...(whole ? [] : (jobs.get(group)?.processes ?? [])), ...processes] });
   }
   return [...jobs.values()];
+}
+
+/** The agent is older than its lease, so this is below it: the shell that it ran the command in or, if that has ended, the command. */
+function oldestParent(server: ProcessRow, rows: ProcessRow[], isNew: (row: ProcessRow) => boolean): number {
+  const parent = rows.find((row) => row.pid === server.parent && isNew(row));
+  return parent ? oldestParent(parent, rows, isNew) : server.pid;
 }
 
 /** The jobs that have the port now. A watcher can have started its server again, so that can be a new process. */
 async function listeningJobs(port: number, jobs: Job[]): Promise<Job[]> {
   if (jobs.length === 0) return [];
   const listeners = await findListeners(port);
-  const groups = (await listProcesses()).filter(({ pid }) => listeners.includes(pid)).map(({ group }) => group);
-  return jobs.filter((job) => (job.whole ? groups.includes(job.group) : job.processes.some(({ pid }) => listeners.includes(pid))));
+  const rows = await listProcesses();
+  return jobs.filter((job) => (job.whole ? membersOf(job, rows) : job.processes.map(({ pid }) => pid)).some((pid) => listeners.includes(pid)));
 }
 
-const identify = (pids: number[]): ProcessId[] =>
-  pids.flatMap((pid) => {
-    const start = processStart(pid);
-    return start === undefined ? [] : [{ pid, processStart: start }];
-  });
-
-/** As long as one of its processes lives, nobody else can get the number of the group. */
+/** As long as one of its processes lives, nobody else can get the number of a process group. */
 const isAlive = (job: Job) => job.processes.some(({ pid, processStart: start }) => processStart(pid) === start);
 
 function read(dir: string, port: number): Leftover | undefined {

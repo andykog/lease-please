@@ -24,9 +24,10 @@ export function processStart(pid: number): string | undefined {
 
 export async function listProcesses(): Promise<ProcessRow[]> {
   return (await output("ps", ["-axo", "pid=,ppid=,pgid=,stat=,lstart="])).trim().split("\n").flatMap((line) => {
-    const [pid, parent, group, state, ...started] = line.trim().split(/\s+/);
+    const [pid, parent, group, state, ...start] = line.trim().split(/\s+/);
     if (state?.startsWith("Z")) return [];
-    return [{ pid: Number(pid), parent: Number(parent), group: Number(group), started: Date.parse(`${started.join(" ")} UTC`) }];
+    const processStart = start.join(" ");
+    return [{ pid: Number(pid), parent: Number(parent), group: Number(group), started: Date.parse(`${processStart} UTC`), processStart }];
   });
 }
 

@@ -208,7 +208,8 @@ describe("yielding servers from the command line", () => {
     expect(await a.list()).toBe("No session holds a lease.");
     expect(await a.acquire("screen")).not.toContain(`port:${port}`);
     await a.leases();
-    expect(a.state.notified).toMatch(new RegExp(`- port:${port}: .*\\(command line in ${cwd}, held for less than 1 min, server on port ${port}, yields to agents\\)`));
+    expect(a.state.notified).toMatch(new RegExp(`^- port:${port}: `, "m"));
+    expect(a.state.notified).toContain(`(command line in ${cwd}, held for less than 1 min, server on port ${port}, yields to agents)`);
   });
 
   it.each(["the same name", "another name"])("stop when an agent needs the port under %s", async (which) => {

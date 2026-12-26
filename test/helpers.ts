@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -7,18 +7,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onTestFinished } from "vitest";
+import { IS_WINDOWS } from "../src/process/index.ts";
 
 export function tempDir(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "lease-please-test-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "lease-please-test-")));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 export interface Worker {
   child: ChildProcess;
+  output: () => string;
   errors: () => string;
   /** Resolves when the worker prints this line. */
   said: (line: string) => Promise<void>;
+  /** Stops the worker and, on Windows, what it started: there, nothing can ask it to do that itself. */
+  stop: () => Promise<void>;
   /** Kills the worker without any chance to clean up. */
   kill: () => Promise<void>;
   /** Resolves with the output when the worker ends by itself. Rejects if it fails. */
@@ -48,8 +52,14 @@ function start(path: string, args: string[], options: SpawnOptions = {}): Worker
   return {
     child,
     done,
+    output: () => output,
     errors: () => errors,
     said: (line) => until(() => (output.split("\n").includes(line) ? true : child.exitCode !== null ? Promise.reject(new Error(errors)) : false)),
+    stop: async () => {
+      if (IS_WINDOWS) killGroup(child.pid!);
+      else child.kill();
+      await closed;
+    },
     kill: async () => {
       child.kill("SIGKILL");
       await closed;
@@ -57,10 +67,11 @@ function start(path: string, args: string[], options: SpawnOptions = {}): Worker
   };
 }
 
-/** Runs a command as the shell tool of an agent does, in its own process group. Returns the group. */
+/** Runs a command as the shell tool of an agent does, in its own process group. Returns the group, which is also the pid of the shell. */
 export function runInShell(command: string, env: Record<string, string> = {}): number {
   const { PI_SESSION_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, OPENCODE_SESSION_ID, ...clean } = process.env; // an agent can run the tests
-  const { pid } = spawn("bash", ["-c", command], { detached: true, stdio: "ignore", env: { ...clean, ...env } });
+  // Not bash: on Windows, that can be the one of WSL.
+  const { pid } = spawn("sh", ["-c", command], { detached: true, stdio: "ignore", env: { ...clean, ...env } });
   killGroupAfterTest(pid!);
   return pid!;
 }
@@ -68,8 +79,14 @@ export function runInShell(command: string, env: Record<string, string> = {}): n
 /** Also stops what the process started and left running, even if the process itself is gone. */
 function killGroupAfterTest(group: number): void {
   onTestFinished(() => {
-    if (!isGone(-group)) process.kill(-group, "SIGKILL");
+    if (IS_WINDOWS || !isGone(-group)) killGroup(group);
   });
+}
+
+/** Windows has no groups. What a process started and left running is not found there, but servers of tests end by themselves. */
+function killGroup(group: number): void {
+  if (IS_WINDOWS) spawnSync("taskkill", ["/pid", String(group), "/t", "/f"]);
+  else process.kill(-group, "SIGKILL");
 }
 
 /** A negative number is a process group. */
@@ -99,9 +116,9 @@ export async function freePort(): Promise<number> {
 
 /** A shell command for a server on the port. `setup` is JavaScript that runs first. */
 export const serverCommand = (port: number, setup = "") =>
-  `"${process.execPath}" -e '${setup}; require("http").createServer((_, r) => r.end(process.cwd())).listen(${port}, () => console.log("ready"))'`;
+  `"${process.execPath}" -e '${setup}; setTimeout(process.exit, 60_000); require("http").createServer((_, r) => r.end(process.cwd())).listen(${port}, () => console.log("ready"))'`;
 
-export async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+export async function until(check: () => boolean | Promise<boolean>, timeoutMs = IS_WINDOWS ? 30_000 : 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${check}`);

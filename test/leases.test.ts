@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LeaseStore, normalizeName } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
@@ -69,7 +69,7 @@ describe("one process", () => {
   it("says who still holds it when the time is up", async () => {
     const store = new LeaseStore(tempDir());
     await store.acquire({ name: "app:excel", description: "./export.sh", cwd: join(homedir(), "shop") }, now);
-    await expect(store.acquire(request("app:excel"), now)).rejects.toThrow("app:excel is still held by the command line in ~/shop (./export.sh)");
+    await expect(store.acquire(request("app:excel"), now)).rejects.toThrow(`app:excel is still held by the command line in ~${sep}shop (./export.sh)`);
   });
 
   it("stops waiting when the signal aborts", async () => {

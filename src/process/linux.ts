@@ -6,14 +6,19 @@ import type { ProcessRow } from "./index.ts";
 /** Not a date: Linux knows only the time since the boot, so the date can differ by a second between calls. */
 export function processStart(pid: number): string | undefined {
   const stat = readStat(pid);
-  return stat && `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()} ${stat.ticks}`;
+  return stat && `${bootId()} ${stat.ticks}`;
 }
+
+const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 
 export async function listProcesses(): Promise<ProcessRow[]> {
   const boot = Number(/^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8"))![1]) * 1_000;
+  const id = bootId();
   return pids().flatMap((pid) => {
     const stat = readStat(pid);
-    return stat ? [{ pid, parent: stat.parent, group: stat.group, started: boot + Number(stat.ticks) * 10 }] : []; // 100 ticks per second
+    if (!stat) return [];
+    const started = boot + Number(stat.ticks) * 10; // 100 ticks per second
+    return [{ pid, parent: stat.parent, group: stat.group, started, processStart: `${id} ${stat.ticks}` }];
   });
 }
 
