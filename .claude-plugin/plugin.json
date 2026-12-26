@@ -1,6 +1,6 @@
 {
   "name": "lease-please",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lets coding agents on one machine take turns with things they can't share: a port, a desktop app, the screen.",
   "author": {
     "name": "Andrew Kogut",
