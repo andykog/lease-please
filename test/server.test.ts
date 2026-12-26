@@ -7,7 +7,7 @@ import { Client as ClientV1 } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport as StdioV1 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
-import { isListening } from "../src/process/index.ts";
+import { IS_WINDOWS, isListening } from "../src/process/index.ts";
 import { MAX_WAIT_MINUTES } from "../src/tools.ts";
 import { freePort, runInShell, serverCommand, tempDir, until } from "./helpers.ts";
 
@@ -283,7 +283,8 @@ describe("Claude Code", () => {
     expect((await new LeaseStore(dir).list())[0]).toMatchObject({ session: "claude-session", cwd });
   });
 
-  it.each(["SIGINT", "SIGTERM"] as const)("releases everything on %s, also while a call waits", async (signal) => {
+  // Windows kills it instead. Then the next session cleans up.
+  it.skipIf(IS_WINDOWS).each(["SIGINT", "SIGTERM"] as const)("releases everything on %s, also while a call waits", async (signal) => {
     const [other, connection] = [codex(await connect()), await connect()];
     await other.acquire("screen");
     const main = claude(connection);

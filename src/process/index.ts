@@ -1,9 +1,12 @@
 /** Processes and the ports they listen on: find and stop. This file knows nothing about any agent. */
 
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { connect } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as darwin from "./darwin.ts";
 import * as linux from "./linux.ts";
+import * as windows from "./windows.ts";
 
 /** A process. The start time tells it from a later process that got the same pid. */
 export interface ProcessId {
@@ -11,12 +14,12 @@ export interface ProcessId {
   processStart: string;
 }
 
-export interface ProcessRow {
-  pid: number;
+export interface ProcessRow extends ProcessId {
+  /** On Windows, 0 if the parent has ended. */
   parent: number;
-  /** The process group. A shell gives one to each job, so a server and its watcher share it. */
-  group: number;
-  /** In ms since the epoch. Can be up to 2 seconds too early, because it is rounded down. */
+  /** The process group. A shell gives one to each job, so a server and its watcher share it. Missing on Windows, which has no groups. */
+  group?: number;
+  /** In ms since the epoch. Can be up to 2 seconds too early, because it is rounded down, but is exact on Windows. NaN if Windows doesn't tell. */
   started: number;
 }
 
@@ -26,7 +29,7 @@ interface System {
   processStart(pid: number): string | undefined;
   /** Leaves out processes that have ended but that their parent has not cleaned up. */
   listProcesses(): Promise<ProcessRow[]>;
-  /** The processes that listen on the port. Leaves out those of other users. */
+  /** The processes that listen on the port. Leaves out those of other users, except on Windows. */
   portOwners(port: number): Promise<number[]>;
   /** The command with its arguments. Empty if it can't be read. */
   readCommand(pid: number): Promise<string>;
@@ -36,20 +39,45 @@ interface System {
   readEnvironment(pid: number): Promise<string[]>;
 }
 
-const system: System = process.platform === "linux" ? linux : darwin;
-export const { processStart, listProcesses, readEnvironment } = system;
+export const IS_WINDOWS = process.platform === "win32";
+const system: System = IS_WINDOWS ? windows : process.platform === "linux" ? linux : darwin;
+export const { listProcesses, readEnvironment } = system;
+
+/** When the process started, as text to compare. Undefined if there is no such process. Throws if the system doesn't tell. */
+export const processStart = (pid: number) => (signalOne(pid, 0) ? system.processStart(pid) : undefined);
+
+/**
+ * Who waits for a lease asks every second if its holder is alive, and each time Windows has to start PowerShell, which
+ * blocks the session. So there, the start time is checked again only after a while. If the holder ends and another
+ * process gets its pid within a second, the lease ends that much later.
+ */
+const TRUST_MS = 30_000;
+const trustedUntil = new Map<string, number>();
 
 export function isAlive({ pid, processStart: start }: ProcessId): boolean {
+  if (!signalOne(pid, 0)) return false;
+  const [key, now] = [`${pid} ${start}`, Date.now()];
+  if (now < (trustedUntil.get(key) ?? 0)) return true;
   try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-  }
-  try {
-    return processStart(pid) === start;
+    if (processStart(pid) !== start) return false;
   } catch {
-    return true; // the system doesn't tell: never take a lease away on a guess
+    // The system doesn't tell: never take a lease away on a guess. But after a restart, a service can have the pid.
+    if (IS_WINDOWS && windows.startedBeforeBoot(start)) return false;
   }
+  if (IS_WINDOWS) {
+    for (const [other, until] of trustedUntil) if (until < now) trustedUntil.delete(other);
+    trustedUntil.set(key, now + TRUST_MS);
+  }
+  return true;
+}
+
+/** Tells if this process, and not a later one with its pid, is in the list. */
+export const isIn = (rows: ProcessRow[], { pid, processStart: start }: Partial<ProcessId>) => rows.some((row) => row.pid === pid && row.processStart === start);
+
+/** Runs a command in the foreground of the terminal, so that keys and Ctrl+C reach it as usual. */
+export function startCommand(command: string, args: string[]): ChildProcess {
+  const batch = IS_WINDOWS ? windows.batchCommand(command, args) : undefined;
+  return spawn(batch?.command ?? command, batch?.args ?? args, { stdio: "inherit", windowsVerbatimArguments: batch !== undefined });
 }
 
 export async function checkPortIsFree(port: number): Promise<void> {
@@ -58,18 +86,25 @@ export async function checkPortIsFree(port: number): Promise<void> {
 }
 
 /** Stops the command that runs on a lease from the command line, with everything it started. */
-export async function stopServer({ server }: { server?: Partial<ProcessId> & { pid: number } }): Promise<void> {
-  if (!server) return;
-  const start = processStart(server.pid);
-  if (start === undefined || start !== server.processStart) return;
+export async function stopServer({ server, port }: { server?: Partial<ProcessId> & { pid: number }; port?: number }): Promise<void> {
+  if (!server || !signalOne(server.pid, 0)) return;
+  const rows = await listProcesses();
+  if (!isIn(rows, server)) return;
   // It shares the process group of its terminal job, so its processes are found by their parents.
-  await stopProcesses(processTree(server.pid, await listProcesses()));
+  await stopProcesses(processTree(server.pid, rows));
+  if (port !== undefined) await waitUntilFree(port);
 }
 
-/** SIGTERM, then SIGKILL. A negative number is a process group. */
+/** Call it after the processes on the port were stopped: Windows says that a process has ended a moment before its ports close. */
+export async function waitUntilFree(port: number, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while ((await isListening(port)) && Date.now() < deadline) await sleep(50);
+}
+
+/** SIGTERM, then SIGKILL. A negative number is a process group. Windows has neither: there, the first signal ends the process at once, and a second one could hit another process that got its pid. */
 export async function stopProcesses(targets: number[], graceMs = 5_000): Promise<void> {
   signalAll(targets, "SIGTERM");
-  if (await allEnd(targets, graceMs)) return;
+  if ((await allEnd(targets, graceMs)) || IS_WINDOWS) return;
   signalAll(targets, "SIGKILL");
   await allEnd(targets, 2_000);
 }
@@ -105,7 +140,7 @@ async function allEnd(targets: number[], timeoutMs: number): Promise<boolean> {
 
 /** Signals also reach processes that have ended, until their parent cleans up. In a container without an init, nobody does. */
 async function anyRuns(targets: number[]): Promise<boolean> {
-  return (await listProcesses()).some(({ pid, group }) => targets.includes(pid) || targets.includes(-group));
+  return (await listProcesses()).some(({ pid, group }) => targets.includes(pid) || (group !== undefined && targets.includes(-group)));
 }
 
 /** Servers on `localhost` can listen on IPv4 or IPv6 only, so try both. */
@@ -127,7 +162,7 @@ function canConnect(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** The processes that listen on the port. Leaves out those of other users. Throws if the system doesn't tell. */
+/** The processes that listen on the port. Leaves out those of other users, except on Windows. Throws if the system doesn't tell. */
 export async function findListeners(port: number): Promise<number[]> {
   return (await isListening(port)) ? system.portOwners(port) : [];
 }

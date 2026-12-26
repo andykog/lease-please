@@ -9,9 +9,9 @@
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isAlive, processStart } from "./process/index.ts";
+import { IS_WINDOWS, isAlive, processStart } from "./process/index.ts";
 import type { ProcessId } from "./process/index.ts";
 
 /** The command that runs on a lease from the command line. */
@@ -56,7 +56,7 @@ export class StillHeldError extends Error {}
 export const defaultDir = () => process.env.LEASE_PLEASE_DIR || join(homedir(), ".local", "state", "lease-please");
 
 /** A path as people write it, with `~` for the home folder. */
-export const shortPath = (path: string) => (path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
+export const shortPath = (path: string) => (path === homedir() || path.startsWith(homedir() + sep) ? `~${path.slice(homedir().length)}` : path);
 
 /** The same resource must get the same file, also on file systems that ignore case. */
 export function normalizeName(input: string): string {
@@ -161,7 +161,8 @@ export class LeaseStore {
     const markers = this.#claim(lease);
     try {
       if (!markers || !this.#exists(lease)) throw new Error(`The lease on ${lease.name} was lost.`);
-      renameSync(this.#writeTemporary(lease), this.#leasePath(lease.name));
+      const temporary = this.#writeTemporary(lease);
+      retryOnWindows(() => renameSync(temporary, this.#leasePath(lease.name)));
     } finally {
       if (markers) this.#unclaim(lease, markers);
     }
@@ -202,7 +203,7 @@ export class LeaseStore {
   /** Only for a caller that has claimed the lease. */
   #remove(lease: Lease): boolean {
     const exists = this.#exists(lease);
-    if (exists) rmSync(this.#leasePath(lease.name), { force: true });
+    if (exists) removeFile(this.#leasePath(lease.name));
     return exists;
   }
 
@@ -245,7 +246,7 @@ export class LeaseStore {
 
   /** Markers of crashed processes must stay as long as the lease is there. */
   #unclaim(lease: Lease, markers: string[]): void {
-    for (const marker of this.#exists(lease) ? markers.slice(-1) : markers) rmSync(marker, { force: true });
+    for (const marker of this.#exists(lease) ? markers.slice(-1) : markers) removeFile(marker);
   }
 
   /** Creates a file with all its content at once. Returns false if it exists. */
@@ -258,7 +259,7 @@ export class LeaseStore {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     } finally {
-      rmSync(temporary, { force: true });
+      removeFile(temporary);
     }
   }
 
@@ -267,6 +268,20 @@ export class LeaseStore {
     const path = join(this.dir, `${randomUUID()}.tmp`);
     writeFileSync(path, `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 });
     return path;
+  }
+}
+
+const removeFile = (path: string) => retryOnWindows(() => rmSync(path, { force: true }));
+
+/** Windows doesn't replace a file while someone reads it, and some programs also keep it from being deleted. That takes a moment only. */
+function retryOnWindows(change: () => void): void {
+  for (let tries = 1; ; tries++) {
+    try {
+      return change();
+    } catch (error) {
+      if (!IS_WINDOWS || tries === 50) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); // sleeps 10 ms
+    }
   }
 }
 

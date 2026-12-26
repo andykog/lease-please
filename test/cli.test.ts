@@ -1,8 +1,9 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { expect, it } from "vitest";
-import { LeaseStore } from "../src/leases.ts";
-import { isListening } from "../src/process/index.ts";
+import { LeaseStore, shortPath } from "../src/leases.ts";
+import { IS_WINDOWS, isListening } from "../src/process/index.ts";
 import { freePort, listen, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
 const request = (name: string) => ({ name, description: "checks the page", session: "s", cwd: "/work/shop" });
@@ -17,9 +18,9 @@ it("holds the lease while the command runs and passes on its arguments and outpu
   expect(files(dir)).toEqual([]);
 });
 
-it.each([
+it.each<[string[], string]>([
   [["--name", "x", "sh", "-c", "exit 7"], "ended with 7"],
-  [["--name", "x", "sh", "-c", "kill -9 $$"], "ended with 137"],
+  ...(IS_WINDOWS ? [] : [[["--name", "x", "sh", "-c", "kill -9 $$"], "ended with 137"] as [string[], string]]),
   [["--name", "x", "no-such-command"], "Can't run no-such-command"],
   [["echo", "--name", "x"], "Pass --port or --name"],
   [["--port", "3000"], "Which command?"],
@@ -45,10 +46,10 @@ it("lists the leases of agents and of the command line", async () => {
 
 it("waits until the lease is free", async () => {
   const store = new LeaseStore(tempDir());
-  const lease = await store.acquire({ ...request("app:excel"), cwd: `${homedir()}/shop` }, now);
+  const lease = await store.acquire({ ...request("app:excel"), cwd: join(homedir(), "shop") }, now);
   const cli = startCli(store.dir, ["--name", "app:excel", "echo", "done"]);
   await until(() => cli.errors() !== "");
-  expect(cli.errors()).toBe("lease-please: waiting for app:excel (checks the page, in ~/shop)\n");
+  expect(cli.errors()).toBe(`lease-please: waiting for app:excel (checks the page, in ~${sep}shop)\n`);
   store.release(lease);
   expect(await cli.done).toBe("done\n");
 });
@@ -61,12 +62,14 @@ it("doesn't start when the port belongs to someone else", async () => {
   const server = startCli(dir, ["--name", "web", "--port", String(free), "sleep", "60"]);
   await until(() => new LeaseStore(dir).read("web")?.server !== undefined);
   await expect(startCli(dir, ["--port", String(free), "echo"]).done).rejects.toThrow("To wait for it, use --name web.");
-  server.child.kill();
+  await server.stop();
+  if (IS_WINDOWS) return; // it had no chance to clean up
   await expect(server.done).rejects.toThrow("ended with 143");
   expect(files(dir)).toEqual([]);
 });
 
-it("stops the command and its children when it is stopped itself", async () => {
+// On Windows, a process can't be asked to stop, only killed.
+it.skipIf(IS_WINDOWS)("stops the command and its children when it is stopped itself", async () => {
   const [dir, port] = [tempDir(), await freePort()];
   const cli = startCli(dir, ["--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`]);
   await cli.said("ready");
@@ -76,12 +79,13 @@ it("stops the command and its children when it is stopped itself", async () => {
   expect(files(dir)).toEqual([]);
 });
 
-it("stops the command also when the signal comes right after the start", async () => {
+it.skipIf(IS_WINDOWS)("stops the command also when the signal comes right after the start", async () => {
   const cli = startCli(tempDir(), ["--name", "x", "sh", "-c", "kill -TERM $PPID; exec sleep 60"]);
   await expect(cli.done).rejects.toThrow("ended with 143"); // it only ends when the command has closed the output
 });
 
-it("has its command stopped by the next one when it was killed", async () => {
+// On Windows, the command dies with it, but not what the command started, and then nothing shows whose that is.
+it.skipIf(IS_WINDOWS)("has its command stopped by the next one when it was killed", async () => {
   const [dir, port] = [tempDir(), await freePort()];
   const args = ["--port", String(port), "sh", "-c", `${serverCommand(port)} & wait`];
   const old = startCli(dir, args);
@@ -102,9 +106,30 @@ it("replaces an older command that yields, and that one says why it stopped", as
   await old.said("ready");
   const next = startCli(dir, args, second);
   await expect(old.done).rejects.toThrow(`stopped, because someone else needs port:${port}`);
-  expect(old.errors()).toContain(`in ${second}`);
+  expect(old.errors()).toContain(`in ${shortPath(second)}`);
   await next.said("ready");
   expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(second);
-  next.child.kill();
-  await next.done.catch(() => {});
+  await next.stop();
+});
+
+it.runIf(IS_WINDOWS)("runs batch files, such as npm", async () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, "show me.cmd"), `@"${process.execPath}" -p "JSON.stringify(process.argv.slice(1))" -- %*\r\n@exit /b 7\r\n`);
+  const args = ["a b", 'say "hi"', "C:\\dir\\", "1&2|3>4", "^(x)!", "%PATH%", "", '{"a":"b&c|d>e"}', '" & echo injected & "', 'back\\"slash', "!PATH!"];
+  const cli = startCli(dir, ["--name", "x", ".\\show me", ...args]);
+  await expect(cli.done).rejects.toThrow("ended with 7");
+  expect(JSON.parse(cli.output())).toEqual(args);
+  expect(await startCli(dir, ["--name", "x", "npm", "--version"]).done).toMatch(/^\d+\.\d+/);
+  await expect(startCli(dir, ["--name", "x", "npm", "a\nb"]).done).rejects.toThrow("can't get arguments with line breaks");
+});
+
+it.runIf(process.platform === "darwin")("keeps the lease until the command ends, also when the start time of the command can't be read", async () => {
+  const [dir, bin] = [tempDir(), tempDir()];
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ -e "${bin}/called" ] && exit 2\ntouch "${bin}/called"\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const cli = startCli(dir, ["--yield", "--name", "x", "sh", "-c", 'sleep 0.5; cat "$LEASE_PLEASE_DIR/x.json"'], dir, env);
+  const lease = JSON.parse(await cli.done);
+  expect(lease.server.pid).toEqual(expect.any(Number));
+  expect(lease).not.toHaveProperty("yields"); // nobody could stop the command
+  expect(files(dir)).toEqual([]);
 });

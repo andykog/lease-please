@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /** `lease-please [options] command`: runs a command while it holds a lease. `--list` shows all leases. For people, scripts and other agents. */
 
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +8,7 @@ import { parseArgs } from "node:util";
 import { defaultDir, LeaseStore, normalizeName, shortPath } from "./leases.ts";
 import type { Lease } from "./leases.ts";
 import { endLease, stopLeftover } from "./leftovers.ts";
-import { checkPortIsFree, processStart, stopServer } from "./process/index.ts";
+import { checkPortIsFree, IS_WINDOWS, processStart, startCommand, stopServer } from "./process/index.ts";
 import { LeaseSession } from "./session.ts";
 
 const HELP = `Usage: lease-please [options] command [arguments]
@@ -25,7 +24,7 @@ If someone else holds the lease, waits until it is free.
   --list                show all leases on this machine
   --help                show this text
 
-Options come before the command. For shell syntax: lease-please --port 3000 sh -c "a && b"`;
+Options come before the command. For shell syntax: lease-please --port 3000 ${IS_WINDOWS ? "cmd /c" : "sh -c"} "a && b"`;
 
 const options = {
   port: { type: "string" },
@@ -83,12 +82,17 @@ async function main(args: string[]): Promise<number> {
     // Until the code below has set `lease.server`, no handler runs.
     process.on("SIGINT", () => {}); // the terminal sends Ctrl+C to the command too: wait until it ends
     for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopServer(lease));
-    // In the foreground of the terminal, so that keys and Ctrl+C reach the command as usual.
-    const child = spawn(command, rest, { stdio: "inherit" });
+    const child = startCommand(command, rest);
     const ended = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
     ended.catch(() => {}); // handled below
     if (child.pid !== undefined) {
-      lease.server = { command: line, pid: child.pid, processStart: processStart(child.pid) };
+      let start: string | undefined;
+      try {
+        start = processStart(child.pid);
+      } catch {
+        delete lease.yields; // without it, nobody can stop the command, so nobody may take the lease before it ends
+      }
+      lease.server = { command: line, pid: child.pid, processStart: start };
       try {
         store.update(lease);
       } catch {

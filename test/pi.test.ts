@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import leasePlease from "../src/pi.ts";
-import { LeaseStore } from "../src/leases.ts";
+import { LeaseStore, shortPath } from "../src/leases.ts";
 import { isListening } from "../src/process/index.ts";
 import { freePort, listen, runInShell, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
@@ -91,7 +91,7 @@ describe("other sessions", () => {
     expect(await b.acquire("web-server")).toBe(
       [
         "Nothing taken yet. Other sessions hold:",
-        `- port:3000: port:3000 for a test (session in ${a.cwd}, held for less than 1 min)`,
+        `- port:3000: port:3000 for a test (session in ${shortPath(a.cwd)}, held for less than 1 min)`,
         "If yours is one of these, acquire it by that name to wait for it.",
         "If it is something else, repeat this call.",
       ].join("\n"),
@@ -128,7 +128,7 @@ describe("other sessions", () => {
     await a.acquire("screen");
     const waiting = b.acquire("screen");
     await until(() => b.state.updates.length > 0);
-    expect(b.state.updates[0]).toBe(`Waiting. Another session holds it:\n- screen: screen for a test (session in ${a.cwd}, held for less than 1 min)`);
+    expect(b.state.updates[0]).toBe(`Waiting. Another session holds it:\n- screen: screen for a test (session in ${shortPath(a.cwd)}, held for less than 1 min)`);
     expect(b.state.status).toBe("waiting for screen");
     await a.end();
     expect(await waiting).toMatch(/^You hold screen/);
@@ -208,7 +208,8 @@ describe("yielding servers from the command line", () => {
     expect(await a.list()).toBe("No session holds a lease.");
     expect(await a.acquire("screen")).not.toContain(`port:${port}`);
     await a.leases();
-    expect(a.state.notified).toMatch(new RegExp(`- port:${port}: .*\\(command line in ${cwd}, held for less than 1 min, server on port ${port}, yields to agents\\)`));
+    expect(a.state.notified).toMatch(new RegExp(`^- port:${port}: `, "m"));
+    expect(a.state.notified).toContain(`(command line in ${shortPath(cwd)}, held for less than 1 min, server on port ${port}, yields to agents)`);
   });
 
   it.each(["the same name", "another name"])("stop when an agent needs the port under %s", async (which) => {
@@ -218,7 +219,7 @@ describe("yielding servers from the command line", () => {
     expect(reply).toMatch(new RegExp(`^You hold ${name}`));
     expect(reply).not.toContain("without a lease"); // the port is free now
     expect(await isListening(port)).toBe(false);
-    await expect(cli.done).rejects.toThrow(`stopped, because someone else needs ${name} (${name} for a test, in ${a.cwd})`);
+    await expect(cli.done).rejects.toThrow(`stopped, because someone else needs ${name} (${name} for a test, in ${shortPath(a.cwd)})`);
     expect(await heldNames()).toEqual([name]);
     expect(a.state.updates).toEqual([]);
   });
