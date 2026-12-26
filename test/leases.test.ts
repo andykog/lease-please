@@ -1,10 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LeaseStore, normalizeName } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
-import { isAlive, processStart } from "../src/process/index.ts";
+import { IS_WINDOWS, isAlive, processStart } from "../src/process/index.ts";
 import { startWorker, tempDir } from "./helpers.ts";
 
 const request = (name: string, session = "me") => ({ name, description: `${name} for ${session}`, session, cwd: "/work/shop" });
@@ -94,6 +96,17 @@ describe("one process", () => {
     writeFileSync(join(store.dir, "screen.json"), "");
     await expect(store.acquire(request("screen"), now)).rejects.toThrow(`${join(store.dir, "screen.json")} is not a valid lease file`);
     expect(await store.list()).toEqual([]);
+  });
+
+  it.runIf(IS_WINDOWS)("releases a lease while another program reads its file", async () => {
+    const store = new LeaseStore(tempDir());
+    const lease = await store.acquire(request("screen"), now);
+    const script = `$file = [IO.File]::Open('${join(store.dir, "screen.json")}', 'Open', 'Read', 'Read'); 'open'; Start-Sleep -Milliseconds 300; $file.Close()`;
+    const reader = spawn("powershell", ["-NoProfile", "-Command", script], { stdio: ["ignore", "pipe", "inherit"] });
+    await once(reader.stdout, "data");
+    expect(store.release(lease)).toBe(true);
+    await once(reader, "close");
+    expect(files(store.dir)).toEqual([]);
   });
 
   it("normalizes names", () => {

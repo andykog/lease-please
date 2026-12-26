@@ -86,7 +86,13 @@ async function main(args: string[]): Promise<number> {
     const ended = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
     ended.catch(() => {}); // handled below
     if (child.pid !== undefined) {
-      lease.server = { command: line, pid: child.pid, processStart: processStart(child.pid) };
+      let start: string | undefined;
+      try {
+        start = processStart(child.pid);
+      } catch {
+        delete lease.yields; // without it, nobody can stop the command, so nobody may take the lease before it ends
+      }
+      lease.server = { command: line, pid: child.pid, processStart: start };
       try {
         store.update(lease);
       } catch {

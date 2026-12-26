@@ -33,7 +33,7 @@ What happens next depends on who takes a lease on the port:
 
 The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
 
-Windows has no process groups. There, lease-please goes up from the server through the processes that started it, as long as they are newer than the lease, and stops the last one with everything under it.
+Windows has no process groups. There, lease-please goes up from the server through the processes that started it, as long as they are newer than the lease and have the id of the session, and stops the last one with everything under it. The agent itself doesn't have the id, only the commands in its shell do.
 
 One command can start servers on several ports. If another of these ports has a lease, its server keeps running, with what it needs. If that is the same process, neither is stopped, and the agent is told why.
 

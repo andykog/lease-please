@@ -1,11 +1,11 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { beforeEach, expect, it, vi } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
 import { endLease, stopLeftover } from "../src/leftovers.ts";
-import { findListeners, isListening, listProcesses, stopProcesses, waitUntilFree } from "../src/process/index.ts";
+import { findListeners, IS_WINDOWS, isListening, listProcesses, stopProcesses, waitUntilFree } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, startCli, startWorker, tempDir, until } from "./helpers.ts";
 
 vi.mock("../src/process/index.ts", { spy: true }); // everything works as usual, until a test says otherwise
@@ -125,6 +125,31 @@ it("stops only the server when the shell that it runs in is older than the lease
   expect(await isListening(port)).toBe(false);
   expect(isGone(shell)).toBe(false);
 }, 60_000);
+
+it.runIf(IS_WINDOWS)("doesn't stop the parent of a server, or what else it started, if that doesn't have the id of the session", async () => {
+  // Like an agent that was resumed after a crash: newer than its old lease, and only its commands have the id.
+  const agent = runInShell(`sleep 50 & PI_SESSION_ID=a ${serverCommand(port)} & wait`);
+  await until(() => isListening(port));
+  const other = (await listProcesses()).filter(({ parent }) => parent === agent).map(({ pid }) => pid);
+  await endLease(lease("a"), dir);
+  const [server] = await findListeners(port);
+  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
+  expect(await isListening(port)).toBe(false);
+  expect(isGone(agent)).toBe(false);
+  const rows = await listProcesses();
+  expect(rows.some(({ pid }) => pid !== server && other.includes(pid))).toBe(true); // the sleep
+});
+
+it("ignores a record whose processes ended and whose pids others have now", async () => {
+  await serve({ PI_SESSION_ID: "a" });
+  await endLease(lease("a"), dir);
+  const path = join(dir, `port-${port}.leftover`);
+  const leftover = JSON.parse(readFileSync(path, "utf8"));
+  for (const job of leftover.jobs) for (const known of job.processes) known.processStart = "another";
+  writeFileSync(path, JSON.stringify(leftover));
+  expect(await stopLeftover(port, store, "b")).toBeUndefined();
+  expect(await isListening(port)).toBe(true);
+});
 
 it("keeps a server on another port that has a lease, although one command started both", async () => {
   const other = await freePort();

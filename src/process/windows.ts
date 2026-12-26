@@ -2,6 +2,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { uptime } from "node:os";
 import { delimiter, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ProcessRow } from "./index.ts";
@@ -25,21 +26,26 @@ export function processStart(pid: number): string | undefined {
 }
 
 export async function listProcesses(): Promise<ProcessRow[]> {
-  // Windows doesn't tell the start times of processes of other users.
+  // Windows doesn't tell the start times of processes of other users. They come first: if another process gets a pid
+  // between the two questions, it then has a start time that is too old, so nobody takes it for a process they know.
   const text = await runPowershell(`
-    $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId)
     $starts = @{}
     Get-Process | ForEach-Object { try { $starts[$_.Id] = $_.StartTime.ToFileTimeUtc() } catch {} }
-    $rows | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($starts[[int]$_.ProcessId])" }`);
+    Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($starts[[int]$_.ProcessId])" }`);
   const rows = text.trim().split("\n").map((line) => {
     const [pid, parent, processStart = ""] = line.trim().split(" ");
-    const started = processStart ? Number(BigInt(processStart) / 10_000n) - 11_644_473_600_000 : NaN; // from 1601 to 1970
-    return { pid: Number(pid), parent: Number(parent), started, processStart };
+    return { pid: Number(pid), parent: Number(parent), started: toTime(processStart), processStart };
   });
   // Windows keeps the number of a parent that has ended, and another process can have it by now.
   const starts = new Map(rows.map(({ pid, started }) => [pid, started]));
   return rows.map((row) => ({ ...row, parent: starts.get(row.parent)! <= row.started ? row.parent : 0 }));
 }
+
+/** In ms since 1970. NaN if it is not known. */
+const toTime = (processStart: string) => Number(processStart || NaN) / 10_000 - 11_644_473_600_000;
+
+/** The process can't run anymore, whatever has its pid now. */
+export const startedBeforeBoot = (processStart: string) => toTime(processStart) < Date.now() - uptime() * 1_000 - 60_000;
 
 export async function portOwners(port: number): Promise<number[]> {
   const lines = (await output("netstat", `${SYSTEM}\\netstat.exe`, ["-ano"], { timeout: TIMEOUT_MS, windowsHide: true })).split("\n");
@@ -51,10 +57,10 @@ export async function portOwners(port: number): Promise<number[]> {
   return [...new Set(owners)]; // one line for IPv4 and one for IPv6
 }
 
-export const readCommand = async (pid: number) =>
-  decode(await runPowershell(`[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine))`));
+export const readCommand = (pid: number) =>
+  runPowershell(`[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine))`).then(decode, () => "");
 
-export const readFolder = async (pid: number) => (await readParameter(pid, "Folder")).replace(/(?<!:)\\$/, "") || undefined;
+export const readFolder = (pid: number) => readParameter(pid, "Folder").then((folder) => folder.replace(/(?<!:)\\$/, "") || undefined, () => undefined);
 
 export const readEnvironment = async (pid: number) => (await readParameter(pid, "Environment")).split("\0");
 
@@ -73,13 +79,14 @@ public static class Reader {
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, [Out] IntPtr[] info, int size, IntPtr length);
 
   static byte[] Read(IntPtr process, long address, int size) {
-    byte[] buffer = new byte[size];
+    byte[] buffer = new byte[size >= 0 && size <= 1 << 20 ? size : 0];
     ReadProcessMemory(process, new IntPtr(address), buffer, new IntPtr(size), IntPtr.Zero); // if it fails, the zeros stay
     return buffer;
   }
   static long Pointer(IntPtr process, long address) { return BitConverter.ToInt64(Read(process, address, 8), 0); }
 
   static string Text(int pid, Func<IntPtr, long, byte[]> read) {
+    if (IntPtr.Size != 8) return "";
     IntPtr process = OpenProcess(0x1010, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION and PROCESS_VM_READ
     if (process == IntPtr.Zero) return "";
     try {
@@ -136,13 +143,14 @@ export function batchCommand(command: string, args: string[]): { command: string
   const folders = [".", ...(/[\\/]/.test(command) ? [] : (process.env.PATH ?? "").split(delimiter).map((folder) => folder.replaceAll('"', "")).filter(Boolean))];
   const file = folders.flatMap((folder) => extensions.map((extension) => resolve(folder, command + extension))).find((path) => existsSync(path));
   if (!file || !/\.(bat|cmd)$/i.test(file)) return undefined;
-  // shortcut: an argument that has both a quote and one of & | < > can be misread, because batch files read their
-  // arguments a second time. Escaping twice would fix it for npm, but break batch files that use %1.
-  const line = [escapeForCmd(file), ...args.map((arg) => escapeForCmd(quote(arg)))].join(" ");
-  return { command: process.env.ComSpec ?? `${SYSTEM}\\cmd.exe`, args: ["/d", "/s", "/c", `"${line}"`] };
+  if (args.some((arg) => /[\r\n]/.test(arg))) throw new Error(`Can't run ${command}: it is a batch file, and these can't get arguments with line breaks.`);
+  // With extensions, for the trick below, and without delayed expansion, which would replace !NAME!.
+  return { command: process.env.ComSpec ?? `${SYSTEM}\\cmd.exe`, args: ["/d", "/e:on", "/v:off", "/s", "/c", `"${[file, ...args].map(quoteForBatch).join(" ")}"`] };
 }
 
-/** Programs read `\"` as a quote, and `\\` before a quote as one backslash. */
-const quote = (arg: string) => `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
-
-const escapeForCmd = (text: string) => text.replace(/[()\][%!^"`<>&|;, *?]/g, "^$&");
+/**
+ * cmd.exe reads the arguments twice: for the command line, and when the batch file passes them on. Inside quotes,
+ * only % is special, so the quotes must stay in pairs: programs read `""` as a quote. `\\` before a quote is one
+ * backslash. `%cd:~,%` is always empty, and keeps cmd.exe from replacing %NAME%. cross-spawn does the same.
+ */
+const quoteForBatch = (arg: string) => `"${arg.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, "$1$1")}"`.replaceAll("%", "%%cd:~,%");

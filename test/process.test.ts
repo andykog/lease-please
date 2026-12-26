@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkPortIsFree, IS_WINDOWS, isListening, listProcesses, processStart, stopProcesses, stopServer } from "../src/process/index.ts";
+import { checkPortIsFree, IS_WINDOWS, isAlive, isListening, listProcesses, processStart, stopProcesses, stopServer } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, until } from "./helpers.ts";
 
 it("finds a server that listens on IPv6 only", async () => {
@@ -48,4 +48,13 @@ it("never stops a process that got the same pid later", async () => {
   expect(processStart(pid)).toBe(start);
   await stopServer(lease(start));
   expect(processStart(pid)).toBeUndefined();
+});
+
+it.runIf(IS_WINDOWS)("goes on when Windows doesn't tell the start time of a process that got the pid", async () => {
+  const pid = 0; // the idle process. An administrator, as in CI, can read all others.
+  expect(() => processStart(pid)).toThrow("PowerShell failed");
+  const fileTime = (time: number) => String((time + 11_644_473_600_000) * 10_000);
+  expect(isAlive({ pid, processStart: fileTime(Date.now() - 60_000) })).toBe(true); // it could be the holder
+  expect(isAlive({ pid, processStart: fileTime(Date.UTC(2020, 0)) })).toBe(false); // that one ended before the restart
+  await stopServer({ server: { pid, processStart: fileTime(Date.now()) } }); // no error, which would block all leases
 });

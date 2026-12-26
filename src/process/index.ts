@@ -51,20 +51,28 @@ export const processStart = (pid: number) => (signalOne(pid, 0) ? system.process
  * blocks the session. So there, the start time is checked again only after a while. If the holder ends and another
  * process gets its pid within a second, the lease ends that much later.
  */
-const TRUST_MS = IS_WINDOWS ? 30_000 : 0;
+const TRUST_MS = 30_000;
 const trustedUntil = new Map<string, number>();
 
 export function isAlive({ pid, processStart: start }: ProcessId): boolean {
-  const key = `${pid} ${start}`;
-  if (signalOne(pid, 0) && Date.now() < (trustedUntil.get(key) ?? 0)) return true;
+  if (!signalOne(pid, 0)) return false;
+  const [key, now] = [`${pid} ${start}`, Date.now()];
+  if (now < (trustedUntil.get(key) ?? 0)) return true;
   try {
     if (processStart(pid) !== start) return false;
   } catch {
-    return true; // the system doesn't tell: never take a lease away on a guess
+    // The system doesn't tell: never take a lease away on a guess. But after a restart, a service can have the pid.
+    if (IS_WINDOWS && windows.startedBeforeBoot(start)) return false;
   }
-  trustedUntil.set(key, Date.now() + TRUST_MS);
+  if (IS_WINDOWS) {
+    for (const [other, until] of trustedUntil) if (until < now) trustedUntil.delete(other);
+    trustedUntil.set(key, now + TRUST_MS);
+  }
   return true;
 }
+
+/** Tells if this process, and not a later one with its pid, is in the list. */
+export const isIn = (rows: ProcessRow[], { pid, processStart: start }: Partial<ProcessId>) => rows.some((row) => row.pid === pid && row.processStart === start);
 
 /** Runs a command in the foreground of the terminal, so that keys and Ctrl+C reach it as usual. */
 export function startCommand(command: string, args: string[]): ChildProcess {
@@ -79,11 +87,11 @@ export async function checkPortIsFree(port: number): Promise<void> {
 
 /** Stops the command that runs on a lease from the command line, with everything it started. */
 export async function stopServer({ server, port }: { server?: Partial<ProcessId> & { pid: number }; port?: number }): Promise<void> {
-  if (!server) return;
-  const start = processStart(server.pid);
-  if (start === undefined || start !== server.processStart) return;
+  if (!server || !signalOne(server.pid, 0)) return;
+  const rows = await listProcesses();
+  if (!isIn(rows, server)) return;
   // It shares the process group of its terminal job, so its processes are found by their parents.
-  await stopProcesses(processTree(server.pid, await listProcesses()));
+  await stopProcesses(processTree(server.pid, rows));
   if (port !== undefined) await waitUntilFree(port);
 }
 
@@ -93,10 +101,10 @@ export async function waitUntilFree(port: number, timeoutMs = 2_000): Promise<vo
   while ((await isListening(port)) && Date.now() < deadline) await sleep(50);
 }
 
-/** SIGTERM, then SIGKILL. A negative number is a process group. Windows has neither: there, the first signal ends the process at once. */
+/** SIGTERM, then SIGKILL. A negative number is a process group. Windows has neither: there, the first signal ends the process at once, and a second one could hit another process that got its pid. */
 export async function stopProcesses(targets: number[], graceMs = 5_000): Promise<void> {
   signalAll(targets, "SIGTERM");
-  if (await allEnd(targets, graceMs)) return;
+  if ((await allEnd(targets, graceMs)) || IS_WINDOWS) return;
   signalAll(targets, "SIGKILL");
   await allEnd(targets, 2_000);
 }

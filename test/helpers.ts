@@ -34,7 +34,7 @@ export interface Worker {
 export const startWorker = (mode: string, dir: string, name: string, ...more: string[]) => start("./fixtures/worker.ts", [mode, dir, name, ...more]);
 
 /** Runs the lease-please command. */
-export const startCli = (dir: string, args: string[], cwd = dir) => start("../src/cli.ts", args, { cwd, env: { ...process.env, LEASE_PLEASE_DIR: dir } });
+export const startCli = (dir: string, args: string[], cwd = dir, env = {}) => start("../src/cli.ts", args, { cwd, env: { ...process.env, LEASE_PLEASE_DIR: dir, ...env } });
 
 function start(path: string, args: string[], options: SpawnOptions = {}): Worker {
   const file = fileURLToPath(new URL(path, import.meta.url));

@@ -161,7 +161,8 @@ export class LeaseStore {
     const markers = this.#claim(lease);
     try {
       if (!markers || !this.#exists(lease)) throw new Error(`The lease on ${lease.name} was lost.`);
-      replaceFile(this.#writeTemporary(lease), this.#leasePath(lease.name));
+      const temporary = this.#writeTemporary(lease);
+      retryOnWindows(() => renameSync(temporary, this.#leasePath(lease.name)));
     } finally {
       if (markers) this.#unclaim(lease, markers);
     }
@@ -202,7 +203,7 @@ export class LeaseStore {
   /** Only for a caller that has claimed the lease. */
   #remove(lease: Lease): boolean {
     const exists = this.#exists(lease);
-    if (exists) rmSync(this.#leasePath(lease.name), { force: true });
+    if (exists) removeFile(this.#leasePath(lease.name));
     return exists;
   }
 
@@ -245,7 +246,7 @@ export class LeaseStore {
 
   /** Markers of crashed processes must stay as long as the lease is there. */
   #unclaim(lease: Lease, markers: string[]): void {
-    for (const marker of this.#exists(lease) ? markers.slice(-1) : markers) rmSync(marker, { force: true });
+    for (const marker of this.#exists(lease) ? markers.slice(-1) : markers) removeFile(marker);
   }
 
   /** Creates a file with all its content at once. Returns false if it exists. */
@@ -258,7 +259,7 @@ export class LeaseStore {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     } finally {
-      rmSync(temporary, { force: true });
+      removeFile(temporary);
     }
   }
 
@@ -270,11 +271,13 @@ export class LeaseStore {
   }
 }
 
-/** Windows doesn't replace a file while another session reads it. That takes a moment only, so try again. */
-function replaceFile(from: string, to: string): void {
+const removeFile = (path: string) => retryOnWindows(() => rmSync(path, { force: true }));
+
+/** Windows doesn't replace a file while someone reads it, and some programs also keep it from being deleted. That takes a moment only. */
+function retryOnWindows(change: () => void): void {
   for (let tries = 1; ; tries++) {
     try {
-      return renameSync(from, to);
+      return change();
     } catch (error) {
       if (!IS_WINDOWS || tries === 50) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); // sleeps 10 ms

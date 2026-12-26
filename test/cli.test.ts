@@ -115,9 +115,21 @@ it("replaces an older command that yields, and that one says why it stopped", as
 it.runIf(IS_WINDOWS)("runs batch files, such as npm", async () => {
   const dir = tempDir();
   writeFileSync(join(dir, "show me.cmd"), `@"${process.execPath}" -p "JSON.stringify(process.argv.slice(1))" -- %*\r\n@exit /b 7\r\n`);
-  const args = ["a b", 'say "hi"', "C:\\dir\\", "1&2|3>4", "^(x)!", "%PATH%", ""];
+  const args = ["a b", 'say "hi"', "C:\\dir\\", "1&2|3>4", "^(x)!", "%PATH%", "", '{"a":"b&c|d>e"}', '" & echo injected & "', 'back\\"slash', "!PATH!"];
   const cli = startCli(dir, ["--name", "x", ".\\show me", ...args]);
   await expect(cli.done).rejects.toThrow("ended with 7");
   expect(JSON.parse(cli.output())).toEqual(args);
   expect(await startCli(dir, ["--name", "x", "npm", "--version"]).done).toMatch(/^\d+\.\d+/);
+  await expect(startCli(dir, ["--name", "x", "npm", "a\nb"]).done).rejects.toThrow("can't get arguments with line breaks");
+});
+
+it.runIf(process.platform === "darwin")("keeps the lease until the command ends, also when the start time of the command can't be read", async () => {
+  const [dir, bin] = [tempDir(), tempDir()];
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\n[ -e "${bin}/called" ] && exit 2\ntouch "${bin}/called"\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const cli = startCli(dir, ["--yield", "--name", "x", "sh", "-c", 'sleep 0.5; cat "$LEASE_PLEASE_DIR/x.json"'], dir, env);
+  const lease = JSON.parse(await cli.done);
+  expect(lease.server.pid).toEqual(expect.any(Number));
+  expect(lease).not.toHaveProperty("yields"); // nobody could stop the command
+  expect(files(dir)).toEqual([]);
 });
