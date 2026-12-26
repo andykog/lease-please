@@ -53,7 +53,7 @@ One of yours can be mistaken for an agent's only if you start it in a terminal t
 - One holder per name.
 - Two agents that hold one thing each and wait for the other's both wait until the time limit.
 - A command from the command line that moves itself to the background (a daemon) is not stopped.
-- On Windows, if `lease-please` itself is killed, what its command started can keep running. The next session is told that something uses the port. Ctrl+C works as usual.
+- On Windows, if `lease-please` itself is killed, for example in the Task Manager, what its command started can keep running. The next session is told that something uses the port.
 - Windows and WSL don't share leases, although they can share ports.
 
 ## Notes for each agent
