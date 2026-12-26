@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/andykog/lease-please/compare/v0.1.0...v0.1.1) (2026-12-26)
+
+
+### Features
+
+* support Windows ([#5](https://github.com/andykog/lease-please/issues/5)) ([39bb9df](https://github.com/andykog/lease-please/commit/39bb9df70964da16ccd5619a0c5e7878d442ed3a))
+
 ## 0.1.0 (2026-12-25)
 
 
