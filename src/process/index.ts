@@ -78,12 +78,19 @@ export async function checkPortIsFree(port: number): Promise<void> {
 }
 
 /** Stops the command that runs on a lease from the command line, with everything it started. */
-export async function stopServer({ server }: { server?: Partial<ProcessId> & { pid: number } }): Promise<void> {
+export async function stopServer({ server, port }: { server?: Partial<ProcessId> & { pid: number }; port?: number }): Promise<void> {
   if (!server) return;
   const start = processStart(server.pid);
   if (start === undefined || start !== server.processStart) return;
   // It shares the process group of its terminal job, so its processes are found by their parents.
   await stopProcesses(processTree(server.pid, await listProcesses()));
+  if (port !== undefined) await waitUntilFree(port);
+}
+
+/** Call it after the processes on the port were stopped: Windows says that a process has ended a moment before its ports close. */
+export async function waitUntilFree(port: number, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while ((await isListening(port)) && Date.now() < deadline) await sleep(50);
 }
 
 /** SIGTERM, then SIGKILL. A negative number is a process group. Windows has neither: there, the first signal ends the process at once. */

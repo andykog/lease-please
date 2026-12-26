@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { LeaseStore } from "../src/leases.ts";
 import type { Lease } from "../src/leases.ts";
 import { endLease, stopLeftover } from "../src/leftovers.ts";
-import { findListeners, isListening, listProcesses, stopProcesses } from "../src/process/index.ts";
+import { findListeners, isListening, listProcesses, stopProcesses, waitUntilFree } from "../src/process/index.ts";
 import { freePort, isGone, listen, runInShell, serverCommand, startCli, startWorker, tempDir, until } from "./helpers.ts";
 
 vi.mock("../src/process/index.ts", { spy: true }); // everything works as usual, until a test says otherwise
@@ -28,6 +28,11 @@ const lease = (session: string | undefined, since = began) => ({ session, port, 
 async function serve(env: Record<string, string>, command = serverCommand(port)): Promise<void> {
   runInShell(`${command} &`, env);
   await until(() => isListening(port));
+}
+
+async function stopServerOnPort(): Promise<void> {
+  await stopProcesses(await findListeners(port));
+  await waitUntilFree(port);
 }
 
 it.each([
@@ -69,7 +74,7 @@ it("leaves a server alone that started after the lease", async () => {
 it("leaves another server alone that got the port after the leftover ended", async () => {
   await serve({ PI_SESSION_ID: "a" });
   await endLease(lease("a"), dir);
-  await stopProcesses(await findListeners(port));
+  await stopServerOnPort();
   await serve({ PI_SESSION_ID: "a" });
   expect(await stopLeftover(port, store, "b")).toBeUndefined();
   expect(await isListening(port)).toBe(true);
@@ -89,7 +94,7 @@ it("keeps a server for the session that left it, also over several turns", async
 it("forgets a server that its session stopped itself", async () => {
   await serve({ PI_SESSION_ID: "a" });
   await endLease(lease("a"), dir);
-  await stopProcesses(await findListeners(port));
+  await stopServerOnPort();
   await endLease(lease("a"), dir);
   expect(readdirSync(dir)).toEqual([]);
 });

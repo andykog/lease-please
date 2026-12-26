@@ -9,7 +9,7 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lease, LeaseStore } from "./leases.ts";
-import { describeListeners, findListeners, IS_WINDOWS, isListening, listProcesses, processStart, processTree, readEnvironment, stopProcesses, stopServer } from "./process/index.ts";
+import { describeListeners, findListeners, IS_WINDOWS, isListening, listProcesses, processStart, processTree, readEnvironment, stopProcesses, stopServer, waitUntilFree } from "./process/index.ts";
 import type { ProcessId, ProcessRow } from "./process/index.ts";
 
 /** Agents set these for the commands in their shell, and servers inherit them. */
@@ -83,6 +83,7 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
       const targets = await findTargets(port, jobs, store);
       if (!targets) return { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
       await stopProcesses(targets);
+      await waitUntilFree(port);
     }
     return { ours, server };
   } catch (error) {

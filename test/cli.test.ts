@@ -2,7 +2,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { expect, it } from "vitest";
-import { LeaseStore } from "../src/leases.ts";
+import { LeaseStore, shortPath } from "../src/leases.ts";
 import { IS_WINDOWS, isListening } from "../src/process/index.ts";
 import { freePort, listen, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
@@ -106,7 +106,7 @@ it("replaces an older command that yields, and that one says why it stopped", as
   await old.said("ready");
   const next = startCli(dir, args, second);
   await expect(old.done).rejects.toThrow(`stopped, because someone else needs port:${port}`);
-  expect(old.errors()).toContain(`in ${second}`);
+  expect(old.errors()).toContain(`in ${shortPath(second)}`);
   await next.said("ready");
   expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(second);
   await next.stop();
