@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/andykog/lease-please/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **leftovers:** close the gaps in stopping watchers between restarts ([#11](https://github.com/andykog/lease-please/issues/11)) ([6da4c0c](https://github.com/andykog/lease-please/commit/6da4c0cb74ad0a1cd937a55d9108a2db15e06c8e))
+* recognize Next.js servers left by agents on macOS ([#9](https://github.com/andykog/lease-please/issues/9)) ([e751224](https://github.com/andykog/lease-please/commit/e7512247eb66e6a1b9cf7c08806a5deaecb566f4))
+
 ## [0.1.2](https://github.com/andykog/lease-please/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 
