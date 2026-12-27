@@ -142,6 +142,22 @@ it.each(["before", ...(IS_WINDOWS ? [] : ["while"]), "after"])("stops a watcher 
   expect(await isListening(port)).toBe(false);
 });
 
+it("stops a watcher that runs the server through a command that ends with it, such as npm", async () => {
+  const spawn = (code: string) => `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(code)}])`;
+  const watcher = join(dir, "watcher.cjs");
+  const command = `${spawn(`require("http").createServer().listen(${port})`)}.on("exit", () => process.exit())`;
+  writeFileSync(watcher, `${spawn(command)}; setInterval(() => {}, 1_000)`);
+  await serve({ PI_SESSION_ID: "a" }, `"${process.execPath}" "${watcher}"`);
+  await endLease(lease("a"), dir);
+  const parents = new Map((await listProcesses()).map(({ pid, parent }) => [pid, parent]));
+  const between = parents.get((await findListeners(port))[0]!)!;
+  const top = parents.get(between)!;
+  await stopServerOnPort();
+  await until(() => isGone(between));
+  expect(await stopLeftover(port, store, "b")).toEqual({ server: expect.stringContaining(`- pid ${top}: `), ours: false });
+  await until(() => isGone(top));
+});
+
 it("keeps a watcher between restarts if it also serves a leased port", async () => {
   const other = await freePort();
   const held = await store.acquire({ name: "api", port: other, description: "", session: "a", cwd: "/" }, { timeoutMs: 0 });

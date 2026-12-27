@@ -22,8 +22,11 @@ interface Job {
   /** All of the job started during the lease, so all of it can be stopped. Otherwise only `processes`. */
   whole: boolean;
   processes: ProcessId[];
-  /** The server's parent, only if it belongs to the job we can stop. It can outlive a listener. */
-  watcher?: ProcessId;
+  /**
+   * The parents of the server in a whole job, the nearest first. One that outlives the server can start it again.
+   * All of them, because a watcher can run the server through npm or a shell, which end with it.
+   */
+  watchers?: ProcessId[];
 }
 
 interface Leftover {
@@ -111,7 +114,7 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
     for (const pid of processTree(server, rows)) keep.add(pid);
   }
   // Between restarts nothing listens, and the watcher is what would take the port again.
-  const holders = listeners.length > 0 ? listeners : jobs.flatMap(({ watcher }) => (watcher ? [watcher.pid] : []));
+  const holders = listeners.length > 0 ? listeners : jobs.flatMap((job) => watcherOf(job, rows)?.pid ?? []);
   if (holders.some((pid) => keep.has(pid))) return { holders };
   const targets = jobs.flatMap((job) => {
     if (!job.whole) return job.processes.filter((known) => isIn(rows, known)).map(({ pid }) => pid);
@@ -120,6 +123,9 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
   });
   return { holders, targets };
 }
+
+/** The nearest parent of the server that still runs. If that is not needed for another port, it can be stopped, also when those above it are. */
+const watcherOf = ({ watchers = [] }: Job, rows: ProcessRow[]) => watchers.find((known) => isIn(rows, known));
 
 /** What runs in a whole job now. */
 function membersOf({ group, processes }: Job, rows: ProcessRow[]): number[] {
@@ -144,10 +150,16 @@ async function findJobs(port: number, session: string, since: number): Promise<J
     // An older process in the group can be the agent itself, or a terminal.
     const whole = members.every(isNew);
     const processes = (whole ? members : [server]).map(({ pid, processStart }) => ({ pid, processStart }));
-    const watcher = whole ? processes.find(({ pid }) => pid === server.parent) : undefined;
-    jobs.set(group, { group, whole, watcher, processes: [...(whole ? [] : (jobs.get(group)?.processes ?? [])), ...processes] });
+    const watchers = whole ? parentsOf(server, members) : [];
+    jobs.set(group, { group, whole, watchers, processes: [...(whole ? [] : (jobs.get(group)?.processes ?? [])), ...processes] });
   }
   return [...jobs.values()];
+}
+
+/** Those that are in the list, the nearest first. */
+function parentsOf({ parent }: ProcessRow, rows: ProcessRow[]): ProcessId[] {
+  const row = rows.find(({ pid }) => pid === parent);
+  return row ? [{ pid: row.pid, processStart: row.processStart }, ...parentsOf(row, rows)] : [];
 }
 
 /** Tells if the process has the id of the session. False if its environment can't be read. */
@@ -170,7 +182,7 @@ async function jobsForPort(port: number, jobs: Job[]): Promise<Job[]> {
   if (jobs.length === 0) return [];
   const listeners = await findListeners(port);
   const rows = await listProcesses();
-  if (listeners.length === 0) return jobs.filter(({ watcher }) => watcher && isIn(rows, watcher));
+  if (listeners.length === 0) return jobs.filter((job) => watcherOf(job, rows));
   return aliveJobs(jobs, rows).filter((job) => (job.whole ? membersOf(job, rows) : job.processes.map(({ pid }) => pid)).some((pid) => listeners.includes(pid)));
 }
 
