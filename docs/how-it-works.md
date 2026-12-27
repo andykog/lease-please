@@ -31,7 +31,7 @@ What happens next depends on who takes a lease on the port:
 - **Another session, or you with the [command line](../README.md#your-own-dev-server)**: the server gets SIGTERM, and SIGKILL after 5 seconds. Windows has no such signals, so there it is ended at once.
 - **The same session**: the server stays, and the agent is told to use it or stop it.
 
-The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
+The server's process group is stopped with it, so a watcher can't start it again. This also happens while the watcher restarts the server and nothing listens on the port. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
 
 Windows has no process groups. There, lease-please goes up from the server through the processes that started it, as long as they are newer than the lease and have the id of the session, and stops the last one with everything under it. The agent itself doesn't have the id, only the commands in its shell do.
 

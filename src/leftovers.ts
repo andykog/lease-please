@@ -85,7 +85,7 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
     const server = await describeListeners(port);
     if (!ours) {
       const targets = await findTargets(port, jobs, store);
-      if (!targets) return { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
+      if (!targets) return server === undefined ? undefined : { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
       await stopProcesses(targets);
       await waitUntilFree(port);
     }
@@ -110,15 +110,10 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
     for (let pid: number | undefined = server; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
     for (const pid of processTree(server, rows)) keep.add(pid);
   }
-  if (listeners.some((pid) => keep.has(pid))) return undefined;
+  // Between restarts nothing listens, and the watcher is what would take the port again.
+  const holders = listeners.length > 0 ? listeners : jobs.flatMap(({ watcher }) => (watcher ? [watcher.pid] : []));
+  if (holders.some((pid) => keep.has(pid))) return undefined;
   return jobs.flatMap((job) => {
-    if (listeners.length === 0) {
-      // Between restarts, stop only the known watcher and its children in this job.
-      const { watcher } = job;
-      if (!watcher || keep.has(watcher.pid)) return [];
-      const group = IS_WINDOWS ? rows : rows.filter((row) => row.group === job.group);
-      return isIn(group, watcher) ? processTree(watcher.pid, group) : [];
-    }
     if (!job.whole) return job.processes.filter((known) => isIn(rows, known)).map(({ pid }) => pid);
     const members = membersOf(job, rows);
     return IS_WINDOWS || members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
