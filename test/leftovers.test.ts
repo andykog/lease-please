@@ -133,7 +133,7 @@ it.each(["before", ...(IS_WINDOWS ? [] : ["while"]), "after"])("stops a watcher 
         await stop(targets);
       });
     }
-    await stopLeftover(port, store, "b");
+    expect(await stopLeftover(port, store, "b")).toEqual({ server: expect.stringContaining(`- pid ${parent}: `), ours: false });
   } else {
     await until(async () => ![0, first].includes(await pid()));
     expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });

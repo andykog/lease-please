@@ -9,7 +9,7 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lease, LeaseStore } from "./leases.ts";
-import { describeListeners, findListeners, IS_WINDOWS, isIn, isListening, listProcesses, processTree, readEnvironment, stopProcesses, stopServer, waitUntilFree } from "./process/index.ts";
+import { describeListeners, describeProcesses, findListeners, IS_WINDOWS, isIn, isListening, listProcesses, processTree, readEnvironment, stopProcesses, stopServer, waitUntilFree } from "./process/index.ts";
 import type { ProcessId, ProcessRow } from "./process/index.ts";
 
 /** Agents set these for the commands in their shell, and servers inherit them. */
@@ -37,7 +37,7 @@ interface Leftover {
 export interface LeftoverReport {
   /** The session that asks left it itself. */
   ours: boolean;
-  /** The server that was stopped or, if it is ours, still runs. */
+  /** The server that was stopped or, if it is ours, still runs. If only its watcher was left, that was stopped. */
   server?: string;
   /** Why a server that may be a leftover was not stopped. */
   problem?: string;
@@ -83,13 +83,13 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
     const jobs = await jobsForPort(port, leftover.jobs);
     if (jobs.length === 0) return undefined;
     const server = await describeListeners(port);
-    if (!ours) {
-      const targets = await findTargets(port, jobs, store);
-      if (!targets) return server === undefined ? undefined : { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
-      await stopProcesses(targets);
-      await waitUntilFree(port);
-    }
-    return server ? { ours, server } : undefined;
+    if (ours) return server ? { ours, server } : undefined;
+    const { holders, targets } = await findTargets(port, jobs, store);
+    if (!targets) return server === undefined ? undefined : { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
+    const stopped = server ?? (await describeProcesses(holders));
+    await stopProcesses(targets);
+    await waitUntilFree(port);
+    return { ours, server: stopped };
   } catch (error) {
     return { ours, problem: `Can't tell if an agent left it there: ${(error as Error).message}.` };
   } finally {
@@ -99,9 +99,9 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
 
 /**
  * What to stop, so that the jobs free the port. One command can start servers on several ports, and
- * those on ports with a lease must stay, with all that runs around them. Undefined if the port needs one of these.
+ * those on ports with a lease must stay, with all that runs around them. No targets if one of these holds the port.
  */
-async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promise<number[] | undefined> {
+async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promise<{ holders: number[]; targets?: number[] }> {
   const leased = (await store.list()).flatMap((lease) => (lease.port === undefined || lease.port === port ? [] : [lease.port]));
   const [listeners, others, rows] = await Promise.all([findListeners(port), Promise.all(leased.map(findListeners)), listProcesses()]);
   const parents = new Map(rows.map(({ pid, parent }) => [pid, parent]));
@@ -112,12 +112,13 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
   }
   // Between restarts nothing listens, and the watcher is what would take the port again.
   const holders = listeners.length > 0 ? listeners : jobs.flatMap(({ watcher }) => (watcher ? [watcher.pid] : []));
-  if (holders.some((pid) => keep.has(pid))) return undefined;
-  return jobs.flatMap((job) => {
+  if (holders.some((pid) => keep.has(pid))) return { holders };
+  const targets = jobs.flatMap((job) => {
     if (!job.whole) return job.processes.filter((known) => isIn(rows, known)).map(({ pid }) => pid);
     const members = membersOf(job, rows);
     return IS_WINDOWS || members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
   });
+  return { holders, targets };
 }
 
 /** What runs in a whole job now. */
