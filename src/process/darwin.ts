@@ -43,8 +43,29 @@ export async function readFolder(pid: number): Promise<string | undefined> {
 
 /** Comes after the arguments of the command. macOS hides it for its own programs. */
 export async function readEnvironment(pid: number): Promise<string[]> {
-  return (await output("ps", ["eww", "-o", "command=", "-p", String(pid)])).split(/\s+/);
+  const line = await output("ps", ["eww", "-o", "command=", "-p", String(pid)]);
+  if (!line || line.includes("=")) return line.split(/\s+/);
+
+  // When a server sets process.title (e.g. next dev), ps stops at the padding left by the old arguments.
+  // Ask for the same data as ps, but skip the padding. Never infer the session from the parent.
+  return (await output("/usr/bin/perl", ["-e", ENVIRONMENT, String(pid)])).split("\0");
 }
+
+// Darwin sysctl (202), { CTL_KERN, KERN_PROCARGS2, pid }: argc, executable path, padding, arguments, environment.
+const ENVIRONMENT = String.raw`
+my $mib = pack("i*", 1, 49, $ARGV[0]);
+my $size = pack("Q", 0);
+syscall(202, $mib, 3, 0, $size, 0, 0) == 0 or exit;
+my $data = "\0" x unpack("Q", $size);
+syscall(202, $mib, 3, $data, $size, 0, 0) == 0 or exit;
+
+my $argc = unpack("i", $data);
+$data =~ s/^.{4}[^\0]*\0+//s or exit;
+my $env = (split /\0/, $data, $argc + 1)[$argc] // exit;
+$env =~ s/^\0+//;
+$env =~ s/\0\0.*//s;
+print $env;
+`;
 
 /** `lsof -F` prints one field per line, after a letter that names it. */
 const fieldsOf = (letter: string, text: string) =>
