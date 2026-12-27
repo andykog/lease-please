@@ -232,6 +232,7 @@ export class LeaseSession {
       lines.push(`A server that this session started earlier still uses port ${port}:\n${leftover.server}\nUse it, or stop it yourself.`);
     } else if (port) {
       if (leftover?.server) lines.push(`Stopped a server that another session left on port ${port}:\n${leftover.server}`);
+      if (leftover?.watcher) lines.push(`Another session left a watcher that can start a server on port ${port} again. ${leftover.watcher}\nIf it takes the port, ask the user.`);
       const listeners = await describeListeners(port);
       lines.push(listeners
         ? `But something uses port ${port} without a lease:\n${listeners}\n${leftover?.problem ? `${leftover.problem}\n` : ""}If you didn't start it, ask the user before you stop it.`

@@ -166,7 +166,8 @@ it("keeps a watcher between restarts if it also serves a leased port", async () 
   await until(() => isListening(other));
   await endLease(lease("a"), dir);
   await stopServerOnPort();
-  await stopLeftover(port, store, "b");
+  const [watcher] = await findListeners(other);
+  expect(await stopLeftover(port, store, "b")).toEqual({ watcher: expect.stringContaining(`- pid ${watcher}: `), ours: false });
   expect(await isListening(other)).toBe(true);
   store.release(held);
 });

@@ -42,9 +42,13 @@ export interface LeftoverReport {
   ours: boolean;
   /** The server that was stopped or, if it is ours, still runs. If only its watcher was left, that was stopped. */
   server?: string;
+  /** Nothing listens now, but a watcher can start a server on the port again: why it was not stopped, and which one it is. */
+  watcher?: string;
   /** Why a server that may be a leftover was not stopped. */
   problem?: string;
 }
+
+const NEEDED = "It was not stopped, because it is also needed for another port that has a lease";
 
 const pathOf = (dir: string, port: number) => join(dir, `port-${port}.leftover`);
 
@@ -88,7 +92,8 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
     const server = await describeListeners(port);
     if (ours) return server ? { ours, server } : undefined;
     const { holders, targets } = await findTargets(port, jobs, store);
-    if (!targets) return server === undefined ? undefined : { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
+    if (!targets && !server) return { ours, watcher: `${NEEDED}:\n${await describeProcesses(holders)}` };
+    if (!targets) return { ours, problem: `An agent left it there. ${NEEDED}.` };
     const stopped = server ?? (await describeProcesses(holders));
     await stopProcesses(targets);
     await waitUntilFree(port);
