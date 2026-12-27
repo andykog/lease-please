@@ -99,20 +99,41 @@ it("forgets a server that its session stopped itself", async () => {
   expect(readdirSync(dir)).toEqual([]);
 });
 
-it("stops a watcher too, also when it started the server again after the lease", async () => {
+it.each(["before", "after"])("stops a watcher %s it restarts the server", async (when) => {
   const watcher = join(dir, "watcher.cjs");
   const server = `require("http").createServer((_, r) => r.end(String(process.pid))).listen(${port})`;
-  writeFileSync(watcher, `const run = () => require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}]).on("exit", run); run()`);
+  const restart = when === "before" ? '() => require("fs").watch(__filename, run)' : "run";
+  writeFileSync(watcher, `const run = () => require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}]).on("exit", ${restart}); run()`);
   const pid = async () => Number(await fetch(`http://127.0.0.1:${port}`).then((reply) => reply.text(), () => 0)); // 0 while it is down
   await serve({ PI_SESSION_ID: "a" }, `"${process.execPath}" "${watcher}"`);
   await endLease(lease("a"), dir);
   const first = await pid();
   const { parent } = (await listProcesses()).find((row) => row.pid === first)!;
   process.kill(first, "SIGKILL");
-  await until(async () => ![0, first].includes(await pid()));
-  expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
+  if (when === "before") {
+    await until(async () => !(await isListening(port)));
+    await stopLeftover(port, store, "a");
+    expect(isGone(parent)).toBe(false);
+    await stopLeftover(port, store, "b");
+  } else {
+    await until(async () => ![0, first].includes(await pid()));
+    expect(await stopLeftover(port, store, "b")).toMatchObject({ ours: false });
+  }
   await until(() => isGone(parent));
   expect(await isListening(port)).toBe(false);
+});
+
+it("keeps a watcher between restarts if it also serves a leased port", async () => {
+  const other = await freePort();
+  const held = await store.acquire({ name: "api", port: other, description: "", session: "a", cwd: "/" }, { timeoutMs: 0 });
+  const server = `require("http").createServer().listen(${port})`;
+  await serve({ PI_SESSION_ID: "a" }, serverCommand(other, `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}])`));
+  await until(() => isListening(other));
+  await endLease(lease("a"), dir);
+  await stopServerOnPort();
+  await stopLeftover(port, store, "b");
+  expect(await isListening(other)).toBe(true);
+  store.release(held);
 });
 
 it("stops only the server when the shell that it runs in is older than the lease", async () => {
