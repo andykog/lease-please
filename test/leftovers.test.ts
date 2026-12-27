@@ -64,6 +64,16 @@ it.each<[string, Record<string, string>, () => Lease]>([
   expect(await isListening(port)).toBe(true);
 });
 
+it.runIf(process.platform === "darwin").each([
+  { session: "a", stays: false },
+  { session: "b", stays: true },
+])("checks the session of a server that changed its process title (session $session)", async ({ session, stays }) => {
+  await serve({ PI_SESSION_ID: session }, serverCommand(port, 'process.title = "checkout preview"'));
+  await endLease(lease("a"), dir);
+  await stopLeftover(port, store, "b");
+  expect(await isListening(port)).toBe(stays);
+});
+
 it("leaves a server alone that started after the lease", async () => {
   await endLease(lease("a"), dir);
   await serve({ PI_SESSION_ID: "a" });
