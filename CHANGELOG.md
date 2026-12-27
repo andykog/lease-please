@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/andykog/lease-please/compare/v0.1.1...v0.1.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* stop tracked watchers between server restarts ([#7](https://github.com/andykog/lease-please/issues/7)) ([dae00cd](https://github.com/andykog/lease-please/commit/dae00cd72082d6ff4d2b4e1e93c0dbea647443db))
+
 ## [0.1.1](https://github.com/andykog/lease-please/compare/v0.1.0...v0.1.1) (2026-12-26)
 
 
