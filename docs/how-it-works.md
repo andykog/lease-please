@@ -31,11 +31,11 @@ What happens next depends on who takes a lease on the port:
 - **Another session, or you with the [command line](../README.md#your-own-dev-server)**: the server gets SIGTERM, and SIGKILL after 5 seconds. Windows has no such signals, so there it is ended at once.
 - **The same session**: the server stays, and the agent is told to use it or stop it.
 
-The server's process group is stopped with it, so a watcher can't start it again. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
+The server's process group is stopped with it, so a watcher can't start it again. This also happens while the watcher restarts the server and nothing listens on the port. If something in that group is older than the lease, it could be the agent or a terminal. Then only the server itself is stopped.
 
 Windows has no process groups. There, lease-please goes up from the server through the processes that started it, as long as they are newer than the lease and have the id of the session, and stops the last one with everything under it. The agent itself doesn't have the id, only the commands in its shell do.
 
-One command can start servers on several ports. If another of these ports has a lease, its server keeps running, with what it needs. If that is the same process, neither is stopped, and the agent is told why.
+One command can start servers on several ports. If another of these ports has a lease, its server keeps running, with what it needs. If that is the same process, neither is stopped, and the agent is told why. A watcher that such a server needs also stays, and the agent is told that it can start a server on the port again.
 
 Some servers of agents are not recognized. They are treated like yours: the agent is told what uses the port, and to ask you.
 

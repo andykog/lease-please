@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import leasePlease from "../src/pi.ts";
 import { LeaseStore, shortPath } from "../src/leases.ts";
-import { isListening } from "../src/process/index.ts";
+import { findListeners, isListening, stopProcesses, waitUntilFree } from "../src/process/index.ts";
 import { freePort, listen, runInShell, serverCommand, startCli, tempDir, until } from "./helpers.ts";
 
 let dir: string;
@@ -253,8 +253,26 @@ describe("a server that an agent started in its shell", () => {
     await b.list();
     const reply = await b.acquire("web", { port });
     expect(reply).toContain(`But something uses port ${port} without a lease:\n- pid `);
-    expect(reply).toContain("it is also needed for another port that has a lease. So it was not stopped.\nIf you didn't start it, ask the user");
+    expect(reply).toContain("It was not stopped, because it is also needed for another port that has a lease.\nIf you didn't start it, ask the user");
     expect(reply).not.toContain("Stopped a server");
+    expect(await isListening(other)).toBe(true);
+  });
+
+  it("can come back if its watcher also serves a port that is still leased, and the agent is told", async () => {
+    const [a, b, port, other] = [session("a"), session("b"), await freePort(), await freePort()];
+    await a.acquire("web", { port });
+    await a.acquire("api", { port: other });
+    const server = `require("http").createServer().listen(${port})`;
+    runInShell(`${serverCommand(other, `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}])`)} &`, { PI_SESSION_ID: "a" });
+    await until(async () => (await isListening(port)) && (await isListening(other)));
+    const [watcher] = await findListeners(other);
+    await a.release("web");
+    await stopProcesses(await findListeners(port));
+    await waitUntilFree(port);
+    await b.list();
+    const reply = await b.acquire("web", { port });
+    expect(reply).toContain(`Another session left a watcher that can start a server on port ${port} again. It was not stopped, because it is also needed for another port that has a lease:\n- pid ${watcher}: `);
+    expect(reply).not.toContain("without a lease");
     expect(await isListening(other)).toBe(true);
   });
 

@@ -9,7 +9,7 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lease, LeaseStore } from "./leases.ts";
-import { describeListeners, findListeners, IS_WINDOWS, isIn, isListening, listProcesses, processTree, readEnvironment, stopProcesses, stopServer, waitUntilFree } from "./process/index.ts";
+import { describeListeners, describeProcesses, findListeners, IS_WINDOWS, isIn, isListening, listProcesses, processTree, readEnvironment, stopProcesses, stopServer, waitUntilFree } from "./process/index.ts";
 import type { ProcessId, ProcessRow } from "./process/index.ts";
 
 /** Agents set these for the commands in their shell, and servers inherit them. */
@@ -22,8 +22,11 @@ interface Job {
   /** All of the job started during the lease, so all of it can be stopped. Otherwise only `processes`. */
   whole: boolean;
   processes: ProcessId[];
-  /** The server's parent, only if it belongs to the job we can stop. It can outlive a listener. */
-  watcher?: ProcessId;
+  /**
+   * The parents of the server in a whole job, the nearest first. One that outlives the server can start it again.
+   * All of them, because a watcher can run the server through npm or a shell, which end with it.
+   */
+  watchers?: ProcessId[];
 }
 
 interface Leftover {
@@ -37,11 +40,15 @@ interface Leftover {
 export interface LeftoverReport {
   /** The session that asks left it itself. */
   ours: boolean;
-  /** The server that was stopped or, if it is ours, still runs. */
+  /** The server that was stopped or, if it is ours, still runs. If only its watcher was left, that was stopped. */
   server?: string;
+  /** Nothing listens now, but a watcher can start a server on the port again: why it was not stopped, and which one it is. */
+  watcher?: string;
   /** Why a server that may be a leftover was not stopped. */
   problem?: string;
 }
+
+const NEEDED = "It was not stopped, because it is also needed for another port that has a lease";
 
 const pathOf = (dir: string, port: number) => join(dir, `port-${port}.leftover`);
 
@@ -83,13 +90,14 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
     const jobs = await jobsForPort(port, leftover.jobs);
     if (jobs.length === 0) return undefined;
     const server = await describeListeners(port);
-    if (!ours) {
-      const targets = await findTargets(port, jobs, store);
-      if (!targets) return { ours, problem: "An agent left it there, but it is also needed for another port that has a lease. So it was not stopped." };
-      await stopProcesses(targets);
-      await waitUntilFree(port);
-    }
-    return server ? { ours, server } : undefined;
+    if (ours) return server ? { ours, server } : undefined;
+    const { holders, targets } = await findTargets(port, jobs, store);
+    if (!targets && !server) return { ours, watcher: `${NEEDED}:\n${await describeProcesses(holders)}` };
+    if (!targets) return { ours, problem: `An agent left it there. ${NEEDED}.` };
+    const stopped = server ?? (await describeProcesses(holders));
+    await stopProcesses(targets);
+    await waitUntilFree(port);
+    return { ours, server: stopped };
   } catch (error) {
     return { ours, problem: `Can't tell if an agent left it there: ${(error as Error).message}.` };
   } finally {
@@ -99,9 +107,9 @@ export async function stopLeftover(port: number, store: LeaseStore, session?: st
 
 /**
  * What to stop, so that the jobs free the port. One command can start servers on several ports, and
- * those on ports with a lease must stay, with all that runs around them. Undefined if the port needs one of these.
+ * those on ports with a lease must stay, with all that runs around them. No targets if one of these holds the port.
  */
-async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promise<number[] | undefined> {
+async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promise<{ holders: number[]; targets?: number[] }> {
   const leased = (await store.list()).flatMap((lease) => (lease.port === undefined || lease.port === port ? [] : [lease.port]));
   const [listeners, others, rows] = await Promise.all([findListeners(port), Promise.all(leased.map(findListeners)), listProcesses()]);
   const parents = new Map(rows.map(({ pid, parent }) => [pid, parent]));
@@ -110,20 +118,19 @@ async function findTargets(port: number, jobs: Job[], store: LeaseStore): Promis
     for (let pid: number | undefined = server; pid && !keep.has(pid); pid = parents.get(pid)) keep.add(pid);
     for (const pid of processTree(server, rows)) keep.add(pid);
   }
-  if (listeners.some((pid) => keep.has(pid))) return undefined;
-  return jobs.flatMap((job) => {
-    if (listeners.length === 0) {
-      // Between restarts, stop only the known watcher and its children in this job.
-      const { watcher } = job;
-      if (!watcher || keep.has(watcher.pid)) return [];
-      const group = IS_WINDOWS ? rows : rows.filter((row) => row.group === job.group);
-      return isIn(group, watcher) ? processTree(watcher.pid, group) : [];
-    }
+  // Between restarts nothing listens, and the watcher is what would take the port again.
+  const holders = listeners.length > 0 ? listeners : jobs.flatMap((job) => watcherOf(job, rows)?.pid ?? []);
+  if (holders.some((pid) => keep.has(pid))) return { holders };
+  const targets = jobs.flatMap((job) => {
     if (!job.whole) return job.processes.filter((known) => isIn(rows, known)).map(({ pid }) => pid);
     const members = membersOf(job, rows);
     return IS_WINDOWS || members.some((pid) => keep.has(pid)) ? members.filter((pid) => !keep.has(pid)) : [-job.group];
   });
+  return { holders, targets };
 }
+
+/** The nearest parent of the server that still runs. If that is not needed for another port, it can be stopped, also when those above it are. */
+const watcherOf = ({ watchers = [] }: Job, rows: ProcessRow[]) => watchers.find((known) => isIn(rows, known));
 
 /** What runs in a whole job now. */
 function membersOf({ group, processes }: Job, rows: ProcessRow[]): number[] {
@@ -148,10 +155,16 @@ async function findJobs(port: number, session: string, since: number): Promise<J
     // An older process in the group can be the agent itself, or a terminal.
     const whole = members.every(isNew);
     const processes = (whole ? members : [server]).map(({ pid, processStart }) => ({ pid, processStart }));
-    const watcher = whole ? processes.find(({ pid }) => pid === server.parent) : undefined;
-    jobs.set(group, { group, whole, watcher, processes: [...(whole ? [] : (jobs.get(group)?.processes ?? [])), ...processes] });
+    const watchers = whole ? parentsOf(server, members) : [];
+    jobs.set(group, { group, whole, watchers, processes: [...(whole ? [] : (jobs.get(group)?.processes ?? [])), ...processes] });
   }
   return [...jobs.values()];
+}
+
+/** Those that are in the list, the nearest first. */
+function parentsOf({ parent }: ProcessRow, rows: ProcessRow[]): ProcessId[] {
+  const row = rows.find(({ pid }) => pid === parent);
+  return row ? [{ pid: row.pid, processStart: row.processStart }, ...parentsOf(row, rows)] : [];
 }
 
 /** Tells if the process has the id of the session. False if its environment can't be read. */
@@ -174,7 +187,7 @@ async function jobsForPort(port: number, jobs: Job[]): Promise<Job[]> {
   if (jobs.length === 0) return [];
   const listeners = await findListeners(port);
   const rows = await listProcesses();
-  if (listeners.length === 0) return jobs.filter(({ watcher }) => watcher && isIn(rows, watcher));
+  if (listeners.length === 0) return jobs.filter((job) => watcherOf(job, rows));
   return aliveJobs(jobs, rows).filter((job) => (job.whole ? membersOf(job, rows) : job.processes.map(({ pid }) => pid)).some((pid) => listeners.includes(pid)));
 }
 

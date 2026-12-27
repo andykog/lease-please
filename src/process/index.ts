@@ -167,17 +167,22 @@ export async function findListeners(port: number): Promise<number[]> {
   return (await isListening(port)) ? system.portOwners(port) : [];
 }
 
-/** One line per process that listens on the port: pid, command and folder, as far as they can be read. Undefined if the port is free. Never throws. */
+/** One line per process: pid, command and folder, as far as they can be read. */
+export async function describeProcesses(pids: number[]): Promise<string> {
+  const lines = await Promise.all(
+    pids.map(async (pid) => {
+      const [command, folder] = await Promise.all([system.readCommand(pid), system.readFolder(pid)]);
+      return `- pid ${pid}: ${command.trim().slice(0, 200) || "unknown command"} (in ${folder ?? "an unknown folder"})`;
+    }),
+  );
+  return lines.join("\n");
+}
+
+/** Describes the processes that listen on the port. Undefined if the port is free. Never throws. */
 export async function describeListeners(port: number): Promise<string | undefined> {
   if (!(await isListening(port))) return undefined;
   try {
-    const lines = await Promise.all(
-      (await findListeners(port)).map(async (pid) => {
-        const [command, folder] = await Promise.all([system.readCommand(pid), system.readFolder(pid)]);
-        return `- pid ${pid}: ${command.trim().slice(0, 200) || "unknown command"} (in ${folder ?? "an unknown folder"})`;
-      }),
-    );
-    return lines.join("\n") || "- a process that could not be identified, maybe of another user";
+    return (await describeProcesses(await findListeners(port))) || "- a process that could not be identified, maybe of another user";
   } catch (error) {
     return `- a process that could not be identified: ${(error as Error).message}`;
   }

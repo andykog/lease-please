@@ -75,6 +75,7 @@ async function main(args: string[]): Promise<number> {
     if (lease.port !== undefined) {
       const leftover = await stopLeftover(lease.port, store);
       if (leftover?.server) say(`stopped a server that an agent left on port ${lease.port}:\n${leftover.server}`);
+      if (leftover?.watcher) say(`an agent left a watcher that can start a server on port ${lease.port} again. ${leftover.watcher}`);
       if (leftover?.problem) say(`something uses port ${lease.port}. ${leftover.problem}`);
       await checkPortIsFree(lease.port);
     }
