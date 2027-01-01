@@ -67,7 +67,7 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "~1.10.0",
+    "@earendil-works/pi-coding-agent": "~1.11.0",
     "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@opencode/plugin": "~2.6.7",
